@@ -63,6 +63,7 @@ jobs:
           if [ -n "$unformatted" ]; then
             echo "以下文件未通过 gofmt 检查："
             echo "$unformatted"
+            gofmt -d $unformatted
             exit 1
           fi
 
