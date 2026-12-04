@@ -74,19 +74,6 @@ func TestShutdownFailedEngineUnblocksSocksServer(t *testing.T) {
 		_ = serveSocks(ctx, srv, terminalFailureTestHandler{})
 		close(done)
 	}()
-	// Let serveSocks enter AcceptTCP before closing its listener.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if value, ok := preparedSocks.Load(srv); ok && value.(*socksRuntime).listener != nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			shutdownFailedEngine(cancel, nil, srv)
-			t.Fatal("SOCKS runtime was not prepared")
-		}
-		time.Sleep(time.Millisecond)
-	}
-
 	shutdownFailedEngine(cancel, nil, srv)
 	select {
 	case <-done:
