@@ -284,7 +284,6 @@ func startSshTProxy(configJson string) int {
 	return 0
 }
 
-
 // shutdownFailedEngine terminates every long-lived task after a terminal
 // connection failure. It deliberately does not wait for engineDone: it is
 // called from the AutoSSH goroutine itself.
