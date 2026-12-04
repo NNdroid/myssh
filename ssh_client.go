@@ -173,7 +173,10 @@ func dialSSH(ctx context.Context, conn net.Conn, cfg ProxyConfig, isPing bool) (
 			zlog.Debugf("%s [SSH-Handshake] Fingerprint (MD5): %s", TAG, fpMD5)
 			zlog.Debugf("%s [SSH-Handshake] PublicKey: %s", TAG, pubKey)
 			zlog.Debugf("%s [SSH-Handshake] ===========================", TAG)
-			return checkSSHHostKey(cfg, key)
+			if err := checkSSHHostKey(cfg, key); err != nil {
+				return fmt.Errorf("%w: %v", errSSHHostKeyRejected, err)
+			}
+			return nil
 		}
 	}
 
@@ -235,6 +238,9 @@ func dialSSH(ctx context.Context, conn net.Conn, cfg ProxyConfig, isPing bool) (
 		return nil, handshakeCtx.Err()
 	}
 	if err != nil {
+		if strings.HasPrefix(err.Error(), "ssh: unable to authenticate, attempted methods") {
+			return nil, fmt.Errorf("%w: %v", errSSHAuthenticationFailed, err)
+		}
 		return nil, err
 	}
 
