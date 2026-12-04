@@ -3,6 +3,7 @@ package myssh
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"strings"
 	"time"
@@ -27,6 +28,19 @@ import (
 func isPermanentConfigError(err error) bool {
 	if err == nil {
 		return false
+	}
+	// These are typed failures, not transient network conditions. Preserve their
+	// identity through DialNode's wrapping and classify them without matching text.
+	if errors.Is(err, errSocketProtectionFailed) {
+		return true
+	}
+	var authErr *ssh.ServerAuthError
+	if errors.As(err, &authErr) {
+		return true
+	}
+	var hostKeyErr *ssh.HostKeyCallbackError
+	if errors.As(err, &hostKeyErr) {
+		return true
 	}
 	msg := err.Error()
 	for _, marker := range []string{
@@ -72,6 +86,7 @@ func startSshTProxy(configJson string) int {
 	}
 
 	var ctx context.Context
+	var cancel context.CancelFunc
 	if err := validatePerformanceConfig(cfg); err != nil {
 		emitError(-1, err.Error())
 		emitState(StateError, err.Error())
@@ -87,7 +102,8 @@ func startSshTProxy(configJson string) int {
 		return -1
 	}
 	mu.Lock()
-	ctx, engineCancel = context.WithCancel(context.Background())
+	ctx, cancel = context.WithCancel(context.Background())
+	engineCancel = cancel
 	engineCtxHolder.Store(&ctx)
 	mu.Unlock()
 
@@ -95,15 +111,20 @@ func startSshTProxy(configJson string) int {
 	zlog.Infof("%s [Core] ==================== Starting proxy engine (AutoSSH mode) ====================", TAG)
 
 	// 创建 DNS 服务实例
-	NewLocalDnsServer(cfg.UdpgwAddr, cfg.UdpgwVersion)
+	lds := NewLocalDnsServer(cfg.UdpgwAddr, cfg.UdpgwVersion)
 
-	// 启动 DNS 服务
-	if lds := localDnsServer.Load(); lds != nil {
+	// DNS is a required local ingress in VPN/TProxy mode. A bind failure must
+	// fail Start instead of leaving a half-working engine that appears connected.
+	if lds != nil {
 		// DNS 绑定失败（端口被占、地址非法）会让 VPN 模式下所有域名解析失败，而会话仍显示
 		// 「已启动」。此处只留痕不中止：DNS 挂掉不必然影响 socks5 直连，但必须让排障者看得见。
 		if err := lds.Start(cfg.DnsAddr); err != nil {
-			zlog.Errorf("%s [Core] ❌ Local DNS failed to start on %s: %v", TAG, cfg.DnsAddr, err)
-			emitError(-4, "local DNS failed to start on "+cfg.DnsAddr+": "+err.Error())
+			msg := "local DNS failed to start on " + cfg.DnsAddr + ": " + err.Error()
+			zlog.Errorf("%s [Core] ❌ %s", TAG, msg)
+			stopEngine()
+			emitError(-4, msg)
+			emitState(StateError, msg)
+			return -4
 		}
 	}
 
@@ -135,7 +156,8 @@ func startSshTProxy(configJson string) int {
 
 	if err := prepareSocksServer(ctx, srv); err != nil {
 		stopEngine()
-		emitError(-4, err.Error())
+		emitError(-4, "local SOCKS5 listener failed: "+err.Error())
+		emitState(StateError, "local SOCKS5 listener failed: "+err.Error())
 		return -4
 	}
 	serverDone := make(chan struct{})
@@ -189,6 +211,10 @@ func startSshTProxy(configJson string) int {
 					mu.Lock()
 					sshClient = nil
 					mu.Unlock()
+					// wgWait waits for every tracked task, not just AutoSSH. Close
+					// DNS + SOCKS listeners as well or it can block forever after
+					// the reconnect owner has already exited.
+					shutdownFailedEngine(cancel, lds, srv)
 					return
 				}
 				if !waitRetry(ctx, 3*time.Second) {
@@ -256,6 +282,22 @@ func startSshTProxy(configJson string) int {
 	startIP4PWatchdog(ctx, cfg)
 
 	return 0
+}
+
+
+// shutdownFailedEngine terminates every long-lived task after a terminal
+// connection failure. It deliberately does not wait for engineDone: it is
+// called from the AutoSSH goroutine itself.
+func shutdownFailedEngine(cancel context.CancelFunc, lds *LocalDnsServer, srv *socks5.Server) {
+	if cancel != nil {
+		cancel()
+	}
+	if lds != nil {
+		lds.Stop()
+	}
+	if srv != nil {
+		stopSocksServer(srv)
+	}
 }
 
 // stopSshTProxy 停止一切，执行 cleanup：关闭 SSH、DNS 与 SOCKS5 服务。
