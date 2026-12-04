@@ -34,12 +34,7 @@ func isPermanentConfigError(err error) bool {
 	if errors.Is(err, errSocketProtectionFailed) {
 		return true
 	}
-	var authErr *ssh.ServerAuthError
-	if errors.As(err, &authErr) {
-		return true
-	}
-	var hostKeyErr *ssh.HostKeyCallbackError
-	if errors.As(err, &hostKeyErr) {
+	if errors.Is(err, errSSHAuthenticationFailed) || errors.Is(err, errSSHHostKeyRejected) {
 		return true
 	}
 	msg := err.Error()
