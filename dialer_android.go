@@ -16,10 +16,10 @@ type SocketProtector interface {
 }
 
 var (
-	globalProtector  SocketProtector
-	protectorMutex   sync.RWMutex
+	globalProtector   SocketProtector
+	protectorMutex    sync.RWMutex
 	protectorRequired atomic.Bool
-	protectReqCount  atomic.Uint64 // 保护请求自增 ID
+	protectReqCount   atomic.Uint64 // 保护请求自增 ID
 )
 
 // SetProtectorRequired makes a missing VpnService protector a terminal dial error.
