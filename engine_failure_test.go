@@ -3,6 +3,7 @@ package myssh
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -16,9 +17,9 @@ func TestIsPermanentConfigErrorClassifiesTerminalFailures(t *testing.T) {
 		err  error
 		want bool
 	}{
-		{name: "socket protection failure", err: errors.Join(errors.New("dial failed"), errSocketProtectionFailed), want: true},
-		{name: "SSH authentication rejected", err: errors.Join(errors.New("ssh failed"), errSSHAuthenticationFailed), want: true},
-		{name: "SSH host key mismatch", err: errors.Join(errors.New("ssh failed"), errSSHHostKeyRejected), want: true},
+		{name: "socket protection failure", err: fmt.Errorf("tunnel err: %w", errSocketProtectionFailed), want: true},
+		{name: "SSH authentication rejected", err: fmt.Errorf("ssh err: %w", errSSHAuthenticationFailed), want: true},
+		{name: "SSH host key mismatch", err: fmt.Errorf("ssh err: %w", errSSHHostKeyRejected), want: true},
 		{name: "private key parse failure", err: errors.New("ssh err: unable to parse private key: no key found"), want: true},
 		{name: "bad credentials text alone is not enough", err: errors.New("connection reset by peer"), want: false},
 		{name: "TLS record MAC is transient", err: errors.New("ssh: handshake failed: invalid record MAC"), want: false},
@@ -98,6 +99,7 @@ func TestPrepareSocksServerRejectsOccupiedPort(t *testing.T) {
 }
 
 func TestLocalDNSStartRejectsOccupiedUDPPort(t *testing.T) {
+	initLoggerIfNeed()
 	listener, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
