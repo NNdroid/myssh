@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/txthinking/socks5"
-	"golang.org/x/crypto/ssh"
 )
 
 func TestIsPermanentConfigErrorClassifiesTerminalFailures(t *testing.T) {
@@ -18,8 +17,8 @@ func TestIsPermanentConfigErrorClassifiesTerminalFailures(t *testing.T) {
 		want bool
 	}{
 		{name: "socket protection failure", err: errors.Join(errors.New("dial failed"), errSocketProtectionFailed), want: true},
-		{name: "SSH authentication rejected", err: &ssh.ServerAuthError{Errors: []error{errors.New("password rejected")}}, want: true},
-		{name: "SSH host key mismatch", err: &ssh.HostKeyCallbackError{Err: errors.New("host key mismatch")}, want: true},
+		{name: "SSH authentication rejected", err: errors.Join(errors.New("ssh failed"), errSSHAuthenticationFailed), want: true},
+		{name: "SSH host key mismatch", err: errors.Join(errors.New("ssh failed"), errSSHHostKeyRejected), want: true},
 		{name: "private key parse failure", err: errors.New("ssh err: unable to parse private key: no key found"), want: true},
 		{name: "bad credentials text alone is not enough", err: errors.New("connection reset by peer"), want: false},
 		{name: "TLS record MAC is transient", err: errors.New("ssh: handshake failed: invalid record MAC"), want: false},
