@@ -88,7 +88,7 @@ func androidProtectControl() func(network, address string, c syscall.RawConn) er
 				success := protector.ProtectSocket(int32(fd))
 				if !success {
 					zlog.Errorf("[Protect-%d] ❌ Failed: ProtectSocket(fd=%d) returned false", reqID, fd)
-					protectErr = fmt.Errorf("failed to protect socket fd: %d, network: %s, address: %s", fd, network, address)
+					protectErr = fmt.Errorf("%w: fd=%d network=%s address=%s", errSocketProtectionFailed, fd, network, address)
 				} else {
 					zlog.Debugf("[Protect-%d] ✅ Success: ProtectSocket(fd=%d) protected", reqID, fd)
 				}
@@ -170,7 +170,7 @@ func icmpProtectFD() func(fd int) error {
 			return nil
 		}
 		if !protector.ProtectSocket(int32(fd)) {
-			return fmt.Errorf("failed to protect icmp socket fd: %d", fd)
+			return fmt.Errorf("%w: icmp fd=%d", errSocketProtectionFailed, fd)
 		}
 		return nil
 	}
