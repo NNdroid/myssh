@@ -238,7 +238,7 @@ func dialSSH(ctx context.Context, conn net.Conn, cfg ProxyConfig, isPing bool) (
 		return nil, handshakeCtx.Err()
 	}
 	if err != nil {
-		if strings.HasPrefix(err.Error(), "ssh: unable to authenticate, attempted methods") {
+		if strings.Contains(err.Error(), "ssh: unable to authenticate, attempted methods") {
 			return nil, fmt.Errorf("%w: %v", errSSHAuthenticationFailed, err)
 		}
 		return nil, err
