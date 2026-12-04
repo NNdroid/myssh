@@ -16,11 +16,6 @@ func (p *SshTProxy) ClearLogReceiver() {
 	ClearLogReceiver()
 }
 
-// SetProtectorRequired controls whether missing VpnService protection is fatal.
-func SetProtectorRequired(required bool) {
-	protectorRequired.Store(required)
-}
-
 // RegisterProtector registers the VpnService socket protector.
 func (p *SshTProxy) RegisterProtector(prot SocketProtector) {
 	RegisterProtector(prot)
