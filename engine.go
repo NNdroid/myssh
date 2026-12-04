@@ -175,6 +175,9 @@ func startSshTProxy(configJson string) int {
 		defer taskRelease()
 		defer close(done)
 
+		// Transient network failures keep retrying, but the interval grows
+		// exponentially so a dead path cannot produce a fixed 3-second log loop.
+		retryAttempt := 0
 		for {
 			select {
 			case <-ctx.Done():
@@ -212,7 +215,10 @@ func startSshTProxy(configJson string) int {
 					shutdownFailedEngine(cancel, lds, srv)
 					return
 				}
-				if !waitRetry(ctx, 3*time.Second) {
+				retryAttempt++
+				delay := autoSSHRetryDelay(retryAttempt)
+				zlog.Warnf("%s [AutoSSH] ⏳ Retrying in %s (consecutive failures=%d)", TAG, delay, retryAttempt)
+				if !waitRetry(ctx, delay) {
 					return
 				}
 				continue
@@ -226,6 +232,7 @@ func startSshTProxy(configJson string) int {
 			}
 			sshClient = client
 			mu.Unlock()
+			retryAttempt = 0
 			startIPv6EgressProbe(client)
 			zlog.Infof("%s [AutoSSH] ✅ SSH tunnel established successfully, global traffic taken over!", TAG)
 			emitState(StateConnected, cfg.SshAddr)
@@ -264,10 +271,11 @@ func startSshTProxy(configJson string) int {
 				return true
 			})
 
-			select {
-			case <-ctx.Done():
+			retryAttempt++
+			delay := autoSSHRetryDelay(retryAttempt)
+			zlog.Warnf("%s [AutoSSH] ⏳ Reconnecting in %s after disconnect (consecutive failures=%d)", TAG, delay, retryAttempt)
+			if !waitRetry(ctx, delay) {
 				return
-			case <-time.After(2 * time.Second):
 			}
 		}
 	}()
@@ -408,6 +416,27 @@ func stopEngine() {
 	}
 
 	zlog.Infof("%s [Core] All active SSH/Proxy connections destroyed", TAG)
+}
+
+const (
+	autoSSHRetryBase = 3 * time.Second
+	autoSSHRetryMax  = 60 * time.Second
+)
+
+// autoSSHRetryDelay returns a capped exponential delay for consecutive
+// transient dial/disconnect failures. A successful connection resets the count.
+func autoSSHRetryDelay(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	delay := autoSSHRetryBase
+	for i := 1; i < attempt && delay < autoSSHRetryMax; i++ {
+		delay *= 2
+	}
+	if delay > autoSSHRetryMax {
+		return autoSSHRetryMax
+	}
+	return delay
 }
 
 func waitRetry(ctx context.Context, delay time.Duration) bool {
