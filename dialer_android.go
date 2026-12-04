@@ -16,10 +16,17 @@ type SocketProtector interface {
 }
 
 var (
-	globalProtector SocketProtector
-	protectorMutex  sync.RWMutex
-	protectReqCount atomic.Uint64 // 保护请求自增 ID
+	globalProtector   SocketProtector
+	protectorMutex    sync.RWMutex
+	protectorRequired atomic.Bool
+	protectReqCount   atomic.Uint64 // 保护请求自增 ID
 )
+
+// SetProtectorRequired makes a missing VpnService protector a terminal dial error.
+// VPN mode enables this before starting the engine; TProxy/direct modes leave it off.
+func SetProtectorRequired(required bool) {
+	protectorRequired.Store(required)
+}
 
 // RegisterProtector 注册宿主实现的 Protector
 func RegisterProtector(p SocketProtector) {
@@ -92,9 +99,13 @@ func androidProtectControl() func(network, address string, c syscall.RawConn) er
 				} else {
 					zlog.Debugf("[Protect-%d] ✅ Success: ProtectSocket(fd=%d) protected", reqID, fd)
 				}
+			} else if protectorRequired.Load() {
+				// VPN mode must never connect with an unprotected socket: it would
+				// be routed back into this TUN and create a local tunnel loop.
+				protectErr = fmt.Errorf("%w: SocketProtector is not registered (fd=%d network=%s address=%s)", errSocketProtectionFailed, fd, network, address)
+				zlog.Errorf("[Protect-%d] ❌ %v", reqID, protectErr)
 			} else {
-				// Protector 未注册时 socket 不会被 VpnService 豁免，隧道流量会被
-				// 自己的 VPN 抓回来形成回环。每个连接都会走到这里，必须限流。
+				// TProxy/direct modes do not require VpnService.protect().
 				logProtectorNil(fd)
 			}
 		})
@@ -165,8 +176,10 @@ func icmpProtectFD() func(fd int) error {
 	return func(fd int) error {
 		protector := getProtector()
 		if protector == nil {
-			// 与拨号路径一致：Protector 未注册时放行并留痕（存在回环风险）。
-			zlog.Warnf("[Protect-ICMP] ⚠️ SocketProtector not registered; ICMP socket fd=%d left unprotected", fd)
+			if protectorRequired.Load() {
+				return fmt.Errorf("%w: ICMP SocketProtector is not registered (fd=%d)", errSocketProtectionFailed, fd)
+			}
+			zlog.Debugf("[Protect-ICMP] SocketProtector not required; skipping VpnService protection for fd=%d", fd)
 			return nil
 		}
 		if !protector.ProtectSocket(int32(fd)) {
