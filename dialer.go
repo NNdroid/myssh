@@ -361,13 +361,13 @@ func DialNode(ctx context.Context, cfg ProxyConfig, isPing bool) (*ssh.Client, n
 	}
 	conn, err := dialTunnel(ctx, cfg)
 	if err != nil {
-		return nil, nil, fmt.Errorf("tunnel err: %v", err)
+		return nil, nil, fmt.Errorf("tunnel err: %w", err)
 	}
 
 	client, err := dialSSH(ctx, conn, cfg, isPing)
 	if err != nil {
 		conn.Close()
-		return nil, nil, fmt.Errorf("ssh err: %v", err)
+		return nil, nil, fmt.Errorf("ssh err: %w", err)
 	}
 	return client, conn, nil
 }
