@@ -304,6 +304,11 @@ func outboundRouteLabel(route []bool) string {
 
 // WrapConn 包装 TCP 连接，纳入流量统计。
 func WrapConn(conn net.Conn, targetAddr string, route ...bool) net.Conn {
+	return WrapConnWithProtocol(conn, targetAddr, "tcp", route...)
+}
+
+// WrapConnWithProtocol tracks a stream-backed transport with its logical protocol.
+func WrapConnWithProtocol(conn net.Conn, targetAddr, protocol string, route ...bool) net.Conn {
 	globalTrafficManager.TotalConns.Add(1)
 	globalTrafficManager.ActiveConns.Add(1)
 	id := globalTrafficManager.connIDCounter.Add(1)
@@ -313,7 +318,7 @@ func WrapConn(conn net.Conn, targetAddr string, route ...bool) net.Conn {
 		ID:         id,
 		TargetAddr: targetAddr,
 		TargetHost: host,
-		Protocol:   "tcp",
+		Protocol:   protocol,
 		Route:      outboundRouteLabel(route),
 		ProxyAddr:  addrString(conn.RemoteAddr()),
 		StartTime:  time.Now(),
