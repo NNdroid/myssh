@@ -25,6 +25,7 @@ type ConnInfo struct {
 	ID         int64         `json:"id"`
 	TargetAddr string        `json:"target_addr"`
 	TargetHost string        `json:"target_host"`
+	Protocol   string        `json:"protocol"`
 	ProxyAddr  string        `json:"proxy_addr"`
 	StartTime  time.Time     `json:"start_time"`
 }
@@ -300,6 +301,7 @@ func WrapConn(conn net.Conn, targetAddr string) net.Conn {
 		ID:         id,
 		TargetAddr: targetAddr,
 		TargetHost: host,
+		Protocol:   "tcp",
 		ProxyAddr:  addrString(conn.RemoteAddr()),
 		StartTime:  time.Now(),
 	}
@@ -333,6 +335,7 @@ func WrapPacketConn(conn net.PacketConn, sessionName string) net.PacketConn {
 		ID:         id,
 		TargetAddr: sessionName,
 		TargetHost: host,
+		Protocol:   "udp",
 		ProxyAddr:  addrString(conn.LocalAddr()),
 		StartTime:  time.Now(),
 	}
@@ -424,6 +427,7 @@ type connInfoExport struct {
 	ID         int64     `json:"id"`
 	TargetAddr string    `json:"target_addr"`
 	TargetHost string    `json:"target_host"`
+	Protocol   string    `json:"protocol"`
 	ProxyAddr  string    `json:"proxy_addr"`
 	StartTime  time.Time `json:"start_time"`
 	ReadBytes  uint64    `json:"read_bytes"`
@@ -442,6 +446,7 @@ func GetActiveConnectionsJSON() string {
 			ID:         info.ID,
 			TargetAddr: info.TargetAddr,
 			TargetHost: info.TargetHost,
+			Protocol:   info.Protocol,
 			ProxyAddr:  info.ProxyAddr,
 			StartTime:  info.StartTime,
 			ReadBytes:  info.ReadBytes.Load(),
