@@ -101,10 +101,19 @@ func sdkTCPDialer(cfg ProxyConfig) func(context.Context, string, string) (net.Co
 			return nil, err
 		}
 		conn, err := newProtectedDialer(cfg, 10*time.Second).DialContext(ctx, network, target)
-		if err == nil {
-			applyTCPConfig(conn, cfg)
+		if err != nil {
+			zlog.Errorf("[SDK-Dial] TCP connect failed: tunnel=%s network=%s requested=%s target=%s stage=tcp_connect err=%v",
+				cfg.TunnelType, network, address, target, err)
+			return nil, err
 		}
-		return conn, err
+
+		// Capture the actual post-connect local endpoint. On Android VPN this is
+		// the key evidence that distinguishes a protected physical-network socket
+		// from a socket accidentally routed back through the TUN (e.g. 10.0.0.2).
+		zlog.Infof("[SDK-Dial] TCP connected: tunnel=%s network=%s requested=%s target=%s local=%s remote=%s",
+			cfg.TunnelType, network, address, target, conn.LocalAddr(), conn.RemoteAddr())
+		applyTCPConfig(conn, cfg)
+		return conn, nil
 	}
 }
 
@@ -118,15 +127,26 @@ func sdkQUICDialer(cfg ProxyConfig) func(context.Context, string, *tls.Config, *
 		if err != nil {
 			return nil, err
 		}
+		zlog.Infof("[SDK-Dial] QUIC UDP socket requested: tunnel=%s network=udp requested=%s target=%s", cfg.TunnelType, address, target)
 		pc, err := rangeListenConfig(cfg).ListenPacket(ctx, "udp", ":0")
 		if err != nil {
+			zlog.Errorf("[SDK-Dial] UDP socket creation failed: tunnel=%s network=udp requested=%s target=%s stage=udp_socket_create err=%v",
+				cfg.TunnelType, address, target, err)
 			return nil, err
 		}
+		local := pc.LocalAddr()
+		started := time.Now()
+		zlog.Infof("[SDK-Dial] QUIC UDP socket created: tunnel=%s network=udp requested=%s target=%s local=%s remote=%s",
+			cfg.TunnelType, address, target, local, remote)
 		conn, err := quic.DialEarly(ctx, pc, remote, tlsConfig, quicConfig)
 		if err != nil {
 			_ = pc.Close()
+			zlog.Errorf("[SDK-Dial] QUIC handshake failed: tunnel=%s network=udp requested=%s target=%s local=%s remote=%s stage=quic_handshake elapsed_ms=%d err=%v",
+				cfg.TunnelType, address, target, local, remote, time.Since(started).Milliseconds(), err)
 			return nil, err
 		}
+		zlog.Infof("[SDK-Dial] QUIC handshake established: tunnel=%s network=udp requested=%s target=%s local=%s remote=%s elapsed_ms=%d",
+			cfg.TunnelType, address, target, local, remote, time.Since(started).Milliseconds())
 		go func() {
 			<-conn.Context().Done()
 			_ = pc.Close()

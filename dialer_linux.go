@@ -36,4 +36,4 @@ func wrapAndroidProtect(dialer *net.Dialer) *net.Dialer {
 
 // icmpProtectFD is a no-op on desktop Linux: raw-socket capabilities are
 // governed by CAP_NET_RAW, and there is no VpnService to exempt from.
-func icmpProtectFD() func(fd int) error { return nil }
+func icmpProtectFD(_ string) func(fd int) error { return nil }
