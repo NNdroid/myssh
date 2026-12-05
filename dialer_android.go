@@ -70,7 +70,7 @@ func logProtectorNil(fd uintptr) {
 	if !protectorNilLogAt.CompareAndSwap(last, now) {
 		return
 	}
-	zlog.Errorf("[Protect] ⚠️ SocketProtector is not registered; socket fd=%d left unprotected (VPN traffic may loop back, %d unprotected sockets so far)", fd, total)
+	zlog.Warnf("[Protect] SocketProtector is not registered; socket fd=%d left unprotected (protector is optional outside VPN mode; %d sockets so far)", fd, total)
 }
 
 // androidProtectControl 返回执行 VpnService 保护流程的 Control 回调。
