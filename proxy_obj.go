@@ -276,6 +276,11 @@ func (p *SshTProxy) GetGeoIPTagsJSON() string {
 	return GetGeoIPTagsJSON()
 }
 
+// GetGeoMatchJSON returns the configured GeoSite/GeoIP tags matching a target.
+func (p *SshTProxy) GetGeoMatchJSON(host string) string {
+	return GetGeoMatchJSON(host)
+}
+
 // FetchCertInfo probes the target's certificate (TLS or QUIC).
 func (p *SshTProxy) FetchCertInfo(target string, useQUIC bool, serverName string, bindInterface string) (*CertInfo, error) {
 	return FetchCertInfo(target, useQUIC, serverName, bindInterface)
