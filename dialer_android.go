@@ -88,18 +88,21 @@ func androidProtectControl() func(network, address string, c syscall.RawConn) er
 			zlog.Debugf("[Protect-%d] 🎯 Successfully obtained Socket FD: %d", reqID, fd)
 
 			protector := getProtector()
+			required := protectorRequired.Load()
 			if protector != nil {
 				zlog.Debugf("[Protect-%d] ⏳ Calling Java layer ProtectSocket(fd=%d)...", reqID, fd)
 
 				// 注意：本次调用会跨 JNI，完成 Attach 前会阻塞！
 				success := protector.ProtectSocket(int32(fd))
 				if !success {
-					zlog.Errorf("[Protect-%d] ❌ Failed: ProtectSocket(fd=%d) returned false", reqID, fd)
+					zlog.Errorf("[Protect-%d] ❌ Failed: ProtectSocket(fd=%d) returned false (network=%s address=%s required=%t)", reqID, fd, network, address, required)
 					protectErr = fmt.Errorf("%w: fd=%d network=%s address=%s", errSocketProtectionFailed, fd, network, address)
+				} else if required {
+					zlog.Infof("[Protect-%d] ✅ Protected outbound socket: fd=%d network=%s address=%s", reqID, fd, network, address)
 				} else {
 					zlog.Debugf("[Protect-%d] ✅ Success: ProtectSocket(fd=%d) protected", reqID, fd)
 				}
-			} else if protectorRequired.Load() {
+			} else if required {
 				// VPN mode must never connect with an unprotected socket: it would
 				// be routed back into this TUN and create a local tunnel loop.
 				protectErr = fmt.Errorf("%w: SocketProtector is not registered (fd=%d network=%s address=%s)", errSocketProtectionFailed, fd, network, address)
