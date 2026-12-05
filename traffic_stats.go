@@ -349,7 +349,7 @@ func WrapPacketConn(conn net.PacketConn, sessionName string, route ...bool) net.
 		TargetAddr: sessionName,
 		TargetHost: host,
 		Protocol:   "udp",
-		Route:      outboundRouteLabel(isDirect),
+		Route:      outboundRouteLabel(route),
 		ProxyAddr:  addrString(conn.LocalAddr()),
 		StartTime:  time.Now(),
 	}
