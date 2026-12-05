@@ -224,7 +224,7 @@ func (h *SshProxyHandler) UDPHandle(s *socks5.Server, addr *net.UDPAddr, d *sock
 			}
 
 			// --- Wrap the outbound connection ---
-			uc, err = h.newUDPSession(WrapConn(rawConn, directTarget))
+			uc, err = h.newUDPSession(WrapConnWithProtocol(rawConn, directTarget, "udp", true))
 			if err != nil {
 				return err
 			}
@@ -351,7 +351,7 @@ func (h *SshProxyHandler) UDPHandle(s *socks5.Server, addr *net.UDPAddr, d *sock
 			}
 
 			// --- Wrap the UDPGW connection ---
-			dconn, derr2 = h.newUDPSession(WrapConn(dconn, fmt.Sprintf("UDPGW->%s", targetAddrStr)))
+			dconn, derr2 = h.newUDPSession(WrapConnWithProtocol(dconn, fmt.Sprintf("UDPGW->%s", targetAddrStr), "udp", false))
 			if derr2 != nil {
 				return nil, derr2
 			}
