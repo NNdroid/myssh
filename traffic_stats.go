@@ -25,6 +25,8 @@ type ConnInfo struct {
 	ID         int64         `json:"id"`
 	TargetAddr string        `json:"target_addr"`
 	TargetHost string        `json:"target_host"`
+	Protocol   string        `json:"protocol"`
+	Route      string        `json:"route"`
 	ProxyAddr  string        `json:"proxy_addr"`
 	StartTime  time.Time     `json:"start_time"`
 }
@@ -289,8 +291,24 @@ func targetHostOf(addr string) string {
 	return ""
 }
 
+// outboundRouteLabel returns an explicit route label; never infer it from socket addresses.
+func outboundRouteLabel(route []bool) string {
+	if len(route) == 0 {
+		return ""
+	}
+	if route[0] {
+		return "direct"
+	}
+	return "proxy"
+}
+
 // WrapConn 包装 TCP 连接，纳入流量统计。
-func WrapConn(conn net.Conn, targetAddr string) net.Conn {
+func WrapConn(conn net.Conn, targetAddr string, route ...bool) net.Conn {
+	return WrapConnWithProtocol(conn, targetAddr, "tcp", route...)
+}
+
+// WrapConnWithProtocol tracks a stream-backed transport with its logical protocol.
+func WrapConnWithProtocol(conn net.Conn, targetAddr, protocol string, route ...bool) net.Conn {
 	globalTrafficManager.TotalConns.Add(1)
 	globalTrafficManager.ActiveConns.Add(1)
 	id := globalTrafficManager.connIDCounter.Add(1)
@@ -300,6 +318,8 @@ func WrapConn(conn net.Conn, targetAddr string) net.Conn {
 		ID:         id,
 		TargetAddr: targetAddr,
 		TargetHost: host,
+		Protocol:   protocol,
+		Route:      outboundRouteLabel(route),
 		ProxyAddr:  addrString(conn.RemoteAddr()),
 		StartTime:  time.Now(),
 	}
@@ -323,7 +343,7 @@ func WrapConn(conn net.Conn, targetAddr string) net.Conn {
 }
 
 // WrapPacketConn 包装 UDP 连接，纳入流量统计。
-func WrapPacketConn(conn net.PacketConn, sessionName string) net.PacketConn {
+func WrapPacketConn(conn net.PacketConn, sessionName string, route ...bool) net.PacketConn {
 	globalTrafficManager.TotalConns.Add(1)
 	globalTrafficManager.ActiveConns.Add(1)
 	id := globalTrafficManager.connIDCounter.Add(1)
@@ -333,6 +353,8 @@ func WrapPacketConn(conn net.PacketConn, sessionName string) net.PacketConn {
 		ID:         id,
 		TargetAddr: sessionName,
 		TargetHost: host,
+		Protocol:   "udp",
+		Route:      outboundRouteLabel(route),
 		ProxyAddr:  addrString(conn.LocalAddr()),
 		StartTime:  time.Now(),
 	}
@@ -424,6 +446,8 @@ type connInfoExport struct {
 	ID         int64     `json:"id"`
 	TargetAddr string    `json:"target_addr"`
 	TargetHost string    `json:"target_host"`
+	Protocol   string    `json:"protocol"`
+	Route      string    `json:"route"`
 	ProxyAddr  string    `json:"proxy_addr"`
 	StartTime  time.Time `json:"start_time"`
 	ReadBytes  uint64    `json:"read_bytes"`
@@ -442,6 +466,8 @@ func GetActiveConnectionsJSON() string {
 			ID:         info.ID,
 			TargetAddr: info.TargetAddr,
 			TargetHost: info.TargetHost,
+			Protocol:   info.Protocol,
+			Route:      info.Route,
 			ProxyAddr:  info.ProxyAddr,
 			StartTime:  info.StartTime,
 			ReadBytes:  info.ReadBytes.Load(),
