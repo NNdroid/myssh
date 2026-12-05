@@ -42,7 +42,7 @@ func dialICMPCustomSDK(ctx context.Context, cfg ProxyConfig) (net.Conn, error) {
 		Logger:     sdkLogAdapter{log: sdkSugared("icmp_custom")},
 		// Android 上 ICMP 载体 socket 必须豁免 VpnService，否则 Echo 流量
 		// 被自己的 VPN 捕获形成回环；桌面平台返回 nil（SDK 视为不设防）。
-		ProtectFD: icmpProtectFD(),
+		ProtectFD: icmpProtectFD(serverAddr),
 	}
 	if key := strings.TrimSpace(cfg.IcmpCustomPublicKey); key != "" {
 		clientCfg.ServerPub, err = icmpclient.ParseNoiseKey(key)

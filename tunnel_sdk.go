@@ -127,15 +127,26 @@ func sdkQUICDialer(cfg ProxyConfig) func(context.Context, string, *tls.Config, *
 		if err != nil {
 			return nil, err
 		}
+		zlog.Infof("[SDK-Dial] QUIC UDP socket requested: tunnel=%s network=udp requested=%s target=%s", cfg.TunnelType, address, target)
 		pc, err := rangeListenConfig(cfg).ListenPacket(ctx, "udp", ":0")
 		if err != nil {
+			zlog.Errorf("[SDK-Dial] UDP socket creation failed: tunnel=%s network=udp requested=%s target=%s stage=udp_socket_create err=%v",
+				cfg.TunnelType, address, target, err)
 			return nil, err
 		}
+		local := pc.LocalAddr()
+		started := time.Now()
+		zlog.Infof("[SDK-Dial] QUIC UDP socket created: tunnel=%s network=udp requested=%s target=%s local=%s remote=%s",
+			cfg.TunnelType, address, target, local, remote)
 		conn, err := quic.DialEarly(ctx, pc, remote, tlsConfig, quicConfig)
 		if err != nil {
 			_ = pc.Close()
+			zlog.Errorf("[SDK-Dial] QUIC handshake failed: tunnel=%s network=udp requested=%s target=%s local=%s remote=%s stage=quic_handshake elapsed_ms=%d err=%v",
+				cfg.TunnelType, address, target, local, remote, time.Since(started).Milliseconds(), err)
 			return nil, err
 		}
+		zlog.Infof("[SDK-Dial] QUIC handshake established: tunnel=%s network=udp requested=%s target=%s local=%s remote=%s elapsed_ms=%d",
+			cfg.TunnelType, address, target, local, remote, time.Since(started).Milliseconds())
 		go func() {
 			<-conn.Context().Done()
 			_ = pc.Close()

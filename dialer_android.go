@@ -175,19 +175,30 @@ func bindDevice(dialer *net.Dialer, ifaceName string) {
 // icmpProtectFD 返回 ICMP 载体 socket 的 VpnService 豁免回调：
 // 每个 ICMP socket 创建后、首包发出前调用，否则 Echo 流量会被自己的
 // VPN 捕获形成回环。
-func icmpProtectFD() func(fd int) error {
+func icmpProtectFD(target string) func(fd int) error {
 	return func(fd int) error {
+		reqID := protectReqCount.Add(1)
+		started := time.Now()
 		protector := getProtector()
+		required := protectorRequired.Load()
 		if protector == nil {
-			if protectorRequired.Load() {
-				return fmt.Errorf("%w: ICMP SocketProtector is not registered (fd=%d)", errSocketProtectionFailed, fd)
+			if required {
+				err := fmt.Errorf("%w: ICMP SocketProtector is not registered (fd=%d target=%s)", errSocketProtectionFailed, fd, target)
+				zlog.Errorf("[Protect-ICMP-%d] ❌ %v", reqID, err)
+				return err
 			}
-			zlog.Debugf("[Protect-ICMP] SocketProtector not required; skipping VpnService protection for fd=%d", fd)
+			zlog.Debugf("[Protect-ICMP-%d] SocketProtector not required; skipping protection: fd=%d target=%s", reqID, fd, target)
 			return nil
 		}
+
 		if !protector.ProtectSocket(int32(fd)) {
-			return fmt.Errorf("%w: icmp fd=%d", errSocketProtectionFailed, fd)
+			err := fmt.Errorf("%w: icmp fd=%d target=%s", errSocketProtectionFailed, fd, target)
+			zlog.Errorf("[Protect-ICMP-%d] ❌ ProtectSocket returned false: fd=%d target=%s required=%t elapsed_ms=%d",
+				reqID, fd, target, required, time.Since(started).Milliseconds())
+			return err
 		}
+		zlog.Infof("[Protect-ICMP-%d] ✅ Protected ICMP socket: fd=%d target=%s required=%t elapsed_ms=%d",
+			reqID, fd, target, required, time.Since(started).Milliseconds())
 		return nil
 	}
 }
