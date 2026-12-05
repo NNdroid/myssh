@@ -26,6 +26,7 @@ type ConnInfo struct {
 	TargetAddr string        `json:"target_addr"`
 	TargetHost string        `json:"target_host"`
 	Protocol   string        `json:"protocol"`
+	Route      string        `json:"route"`
 	ProxyAddr  string        `json:"proxy_addr"`
 	StartTime  time.Time     `json:"start_time"`
 }
@@ -290,8 +291,16 @@ func targetHostOf(addr string) string {
 	return ""
 }
 
+// outboundRouteLabel returns an explicit route label; never infer it from socket addresses.
+func outboundRouteLabel(isDirect bool) string {
+	if isDirect {
+		return "direct"
+	}
+	return "proxy"
+}
+
 // WrapConn 包装 TCP 连接，纳入流量统计。
-func WrapConn(conn net.Conn, targetAddr string) net.Conn {
+func WrapConn(conn net.Conn, targetAddr string, isDirect bool) net.Conn {
 	globalTrafficManager.TotalConns.Add(1)
 	globalTrafficManager.ActiveConns.Add(1)
 	id := globalTrafficManager.connIDCounter.Add(1)
@@ -302,6 +311,7 @@ func WrapConn(conn net.Conn, targetAddr string) net.Conn {
 		TargetAddr: targetAddr,
 		TargetHost: host,
 		Protocol:   "tcp",
+		Route:      outboundRouteLabel(isDirect),
 		ProxyAddr:  addrString(conn.RemoteAddr()),
 		StartTime:  time.Now(),
 	}
@@ -325,7 +335,7 @@ func WrapConn(conn net.Conn, targetAddr string) net.Conn {
 }
 
 // WrapPacketConn 包装 UDP 连接，纳入流量统计。
-func WrapPacketConn(conn net.PacketConn, sessionName string) net.PacketConn {
+func WrapPacketConn(conn net.PacketConn, sessionName string, isDirect bool) net.PacketConn {
 	globalTrafficManager.TotalConns.Add(1)
 	globalTrafficManager.ActiveConns.Add(1)
 	id := globalTrafficManager.connIDCounter.Add(1)
@@ -336,6 +346,7 @@ func WrapPacketConn(conn net.PacketConn, sessionName string) net.PacketConn {
 		TargetAddr: sessionName,
 		TargetHost: host,
 		Protocol:   "udp",
+		Route:      outboundRouteLabel(isDirect),
 		ProxyAddr:  addrString(conn.LocalAddr()),
 		StartTime:  time.Now(),
 	}
@@ -428,6 +439,7 @@ type connInfoExport struct {
 	TargetAddr string    `json:"target_addr"`
 	TargetHost string    `json:"target_host"`
 	Protocol   string    `json:"protocol"`
+	Route      string    `json:"route"`
 	ProxyAddr  string    `json:"proxy_addr"`
 	StartTime  time.Time `json:"start_time"`
 	ReadBytes  uint64    `json:"read_bytes"`
@@ -447,6 +459,7 @@ func GetActiveConnectionsJSON() string {
 			TargetAddr: info.TargetAddr,
 			TargetHost: info.TargetHost,
 			Protocol:   info.Protocol,
+			Route:      info.Route,
 			ProxyAddr:  info.ProxyAddr,
 			StartTime:  info.StartTime,
 			ReadBytes:  info.ReadBytes.Load(),
