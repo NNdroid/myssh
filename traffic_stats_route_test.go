@@ -4,9 +4,9 @@ import "testing"
 
 func TestOutboundRouteLabel(t *testing.T) {
 	tests := []struct {
-		name string
+		name  string
 		route []bool
-		want string
+		want  string
 	}{
 		{name: "legacy caller remains unknown"},
 		{name: "direct", route: []bool{true}, want: "direct"},
