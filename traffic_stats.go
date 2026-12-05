@@ -292,15 +292,18 @@ func targetHostOf(addr string) string {
 }
 
 // outboundRouteLabel returns an explicit route label; never infer it from socket addresses.
-func outboundRouteLabel(isDirect bool) string {
-	if isDirect {
+func outboundRouteLabel(route []bool) string {
+	if len(route) == 0 {
+		return ""
+	}
+	if route[0] {
 		return "direct"
 	}
 	return "proxy"
 }
 
 // WrapConn 包装 TCP 连接，纳入流量统计。
-func WrapConn(conn net.Conn, targetAddr string, isDirect bool) net.Conn {
+func WrapConn(conn net.Conn, targetAddr string, route ...bool) net.Conn {
 	globalTrafficManager.TotalConns.Add(1)
 	globalTrafficManager.ActiveConns.Add(1)
 	id := globalTrafficManager.connIDCounter.Add(1)
@@ -311,7 +314,7 @@ func WrapConn(conn net.Conn, targetAddr string, isDirect bool) net.Conn {
 		TargetAddr: targetAddr,
 		TargetHost: host,
 		Protocol:   "tcp",
-		Route:      outboundRouteLabel(isDirect),
+		Route:      outboundRouteLabel(route),
 		ProxyAddr:  addrString(conn.RemoteAddr()),
 		StartTime:  time.Now(),
 	}
@@ -335,7 +338,7 @@ func WrapConn(conn net.Conn, targetAddr string, isDirect bool) net.Conn {
 }
 
 // WrapPacketConn 包装 UDP 连接，纳入流量统计。
-func WrapPacketConn(conn net.PacketConn, sessionName string, isDirect bool) net.PacketConn {
+func WrapPacketConn(conn net.PacketConn, sessionName string, route ...bool) net.PacketConn {
 	globalTrafficManager.TotalConns.Add(1)
 	globalTrafficManager.ActiveConns.Add(1)
 	id := globalTrafficManager.connIDCounter.Add(1)
