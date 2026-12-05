@@ -101,10 +101,19 @@ func sdkTCPDialer(cfg ProxyConfig) func(context.Context, string, string) (net.Co
 			return nil, err
 		}
 		conn, err := newProtectedDialer(cfg, 10*time.Second).DialContext(ctx, network, target)
-		if err == nil {
-			applyTCPConfig(conn, cfg)
+		if err != nil {
+			zlog.Errorf("[SDK-Dial] TCP connect failed: tunnel=%s network=%s requested=%s target=%s stage=tcp_connect err=%v",
+				cfg.TunnelType, network, address, target, err)
+			return nil, err
 		}
-		return conn, err
+
+		// Capture the actual post-connect local endpoint. On Android VPN this is
+		// the key evidence that distinguishes a protected physical-network socket
+		// from a socket accidentally routed back through the TUN (e.g. 10.0.0.2).
+		zlog.Infof("[SDK-Dial] TCP connected: tunnel=%s network=%s requested=%s target=%s local=%s remote=%s",
+			cfg.TunnelType, network, address, target, conn.LocalAddr(), conn.RemoteAddr())
+		applyTCPConfig(conn, cfg)
+		return conn, nil
 	}
 }
 
