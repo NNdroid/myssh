@@ -26,9 +26,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          # 采用最新稳定版 Go，可满足 go.mod 中声明的语言版本要求。
-          go-version: "stable"
-          check-latest: true
+          # Keep CI on the exact Go toolchain declared by go.mod.
+          go-version-file: go.mod
           # 关闭内置模块缓存：direct 兜底路径会把依赖以 git 浅克隆形式落在
           # cache/vcs 里；actions 恢复一个半旧/复用的浅克隆后，go 的
           # `git fetch --unshallow` 会撞上 “shallow file has changed since we read it”
@@ -77,9 +76,23 @@ jobs:
         # 交叉编译，避免宿主 amd64 编译漏掉 x/sys syscall ABI 差异。
         run: |
           set -euo pipefail
-          NDK=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
+          NDK_VERSION=30.0.16248370
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found at $SDKMANAGER"
+            exit 1
+          fi
+          ( set +o pipefail; yes | "$SDKMANAGER" --licenses > /dev/null )
+          if [ ! -d "$ANDROID_HOME/ndk/$NDK_VERSION/toolchains" ]; then
+            ( set +o pipefail; yes | "$SDKMANAGER" "ndk;$NDK_VERSION" > /dev/null )
+          fi
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          if [ ! -d "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin" ]; then
+            echo "::error::NDK toolchain is incomplete: $NDK"
+            exit 1
+          fi
           TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          echo "Using Android NDK: $NDK"
+          echo "Using pinned Android NDK: $NDK_VERSION"
           env GOOS=android GOARCH=arm GOARM=7 CGO_ENABLED=1 \
             CC="$TOOLCHAIN/armv7a-linux-androideabi28-clang" go build ./...
           env GOOS=android GOARCH=arm64 CGO_ENABLED=1 \
