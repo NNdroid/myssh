@@ -1,6 +1,6 @@
 module myssh
 
-go 1.26.10
+go 1.27.4
 
 require (
 	github.com/NNdroid/dns_custom v0.0.0-20261118221151-7752094f1c9b
