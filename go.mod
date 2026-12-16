@@ -4,10 +4,10 @@ go 1.27.4
 
 require (
 	github.com/NNdroid/dns_custom v0.0.0-20261118221151-7752094f1c9b
-	github.com/NNdroid/h2tunnel v1.0.20260425-0.20261119223015-ede4377c66d3
+	github.com/NNdroid/h2tunnel v1.0.20260425-0.20261215190428-ad8358445f99
 	github.com/NNdroid/icmp_custom v0.0.0-20261107061948-c6fc68544ac1
 	github.com/NNdroid/udp_custom v0.0.0-20261118234033-1a2fd5e331ba
-	github.com/NNdroid/xhttptunnel v1.0.20260613-0.20261118221746-b044570353b7
+	github.com/NNdroid/xhttptunnel v1.0.20260613-0.20261215143501-baf36df5790b
 	github.com/cloudflare/ahocorasick v0.0.0-20240916140611-054963ec9396
 	github.com/gin-gonic/gin v1.12.0
 	github.com/golang-jwt/jwt/v5 v5.3.1
@@ -38,6 +38,7 @@ require (
 	github.com/cloudwego/base64x v0.1.7 // indirect
 	github.com/dunglas/httpsfv v1.1.2 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
+	github.com/flynn/noise v1.1.0 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.16 // indirect
 	github.com/gin-contrib/sse v1.2.0 // indirect
 	github.com/go-playground/locales v0.14.2 // indirect

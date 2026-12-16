@@ -92,11 +92,12 @@ func TestXHTTPCSDKAdapterEndToEnd(t *testing.T) {
 	target, stopEcho := startTCPEcho(t)
 	defer stopEcho()
 
+	const xhttpPSK = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
 	ctx, cancel := context.WithCancel(context.Background())
 	server, err := xhttptunnel.NewServer(xhttptunnel.ServerConfig{
 		Listen:         "tcp://127.0.0.1:0",
 		Path:           "/sdk",
-		PSK:            "sdk-token",
+		PSK:            xhttpPSK,
 		AllowedTargets: []string{target},
 	})
 	if err != nil {
@@ -133,7 +134,7 @@ func TestXHTTPCSDKAdapterEndToEnd(t *testing.T) {
 		CustomPath:        "/sdk",
 		SshAddr:           target,
 		ProxyAuthRequired: true,
-		ProxyAuthToken:    "sdk-token",
+		ProxyAuthToken:    xhttpPSK,
 		Alpn:              "h1",
 		XhttpChunkSizeKB:  64,
 		// Tuning knobs must be accepted by the SDK on the happy path too.
