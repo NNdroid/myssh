@@ -666,7 +666,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (existing && existing[key] !== undefined) nodeData[key] = existing[key];
                 }
             }
-            for (const key of ['tcpBufferKB', 'udpMaxSessions', 'udpIdleTimeoutSec', 'udpCustomPaths', 'udpCustomSockets', 'udpCustomSendWindow', 'udpCustomMaxPkt', 'paddingMinBytes', 'xhttpChunkSizeKB', 'xhttpWindowSizeMB', 'xhttpMaxConns', 'heartbeatIntervalMs', 'icmpCustomMaxPayload', 'icmpCustomPaceMS', 'kcpDataShards', 'kcpParityShards', 'kcpSndWnd', 'kcpRcvWnd', 'kcpMtu', 'kcpSmuxVer', 'kcpKeepAlive']) {
+            for (const key of ['tcpBufferKB', 'udpMaxSessions', 'udpIdleTimeoutSec', 'udpCustomPaths', 'udpCustomSockets', 'udpCustomSendWindow', 'udpCustomMaxPkt', 'paddingMinBytes', 'xhttpChunkSizeKB', 'xhttpWindowSizeMB', 'xhttpMaxConns', 'xhttpMaxConcurrentPollRequests', 'heartbeatIntervalMs', 'icmpCustomMaxPayload', 'icmpCustomPaceMS', 'kcpDataShards', 'kcpParityShards', 'kcpSndWnd', 'kcpRcvWnd', 'kcpMtu', 'kcpSmuxVer', 'kcpKeepAlive']) {
                 nodeData[key] = Number.parseInt(nodeData[key] || '0', 10) || 0;
             }
             

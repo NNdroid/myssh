@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/txthinking/socks5"
@@ -175,6 +177,8 @@ func startSshTProxy(configJson string) int {
 
 		// Transient network failures keep retrying, but the interval grows
 		// exponentially so a dead path cannot produce a fixed 3-second log loop.
+		networkResetPending.Store(false)
+		drainNetworkNotify()
 		retryAttempt := 0
 		for {
 			select {
@@ -187,17 +191,36 @@ func startSshTProxy(configJson string) int {
 			zlog.Infof("%s [AutoSSH] 🔄 Attempting to establish tunnel and SSH connection...", TAG)
 			emitState(StateConnecting, cfg.SshAddr)
 			emitNodeEvent(cfg.SshAddr, NodeEventConnecting, "")
-			client, _, err := DialNode(ctx, cfg, false)
+			dialCtx, dialCancel := context.WithCancel(ctx)
+			setActiveDialCancel(dialCancel)
+			client, _, err := DialNode(dialCtx, cfg, false)
+			clearActiveDialCancel()
+			dialAbortedByNetwork := dialCtx.Err() != nil
+			dialCancel()
 			if ctx.Err() != nil {
 				if client != nil {
 					client.Close()
 				}
 				return
 			}
+			if dialAbortedByNetwork && networkResetPending.Swap(false) {
+				if client != nil {
+					client.Close()
+				}
+				retryAttempt = 0
+				drainNetworkNotify()
+				zlog.Infof("%s [AutoSSH] ⚡ In-flight dial aborted by physical network change; redialing immediately", TAG)
+				continue
+			}
 			if err != nil {
 				zlog.Errorf("%s [AutoSSH] ❌ Connection failed: %v", TAG, err)
 				emitState(StateReconnecting, err.Error())
 				emitNodeEvent(cfg.SshAddr, NodeEventFailed, err.Error())
+				if networkResetPending.Swap(false) {
+					retryAttempt = 0
+					drainNetworkNotify()
+					continue
+				}
 				// 配置类永久错误（类型不存在/必填缺失/参数非法）重连永远不会
 				// 成功：报错误并终止重连循环，而不是每 3 秒刷一次失败。
 				if isPermanentConfigError(err) {
@@ -216,8 +239,12 @@ func startSshTProxy(configJson string) int {
 				retryAttempt++
 				delay := autoSSHRetryDelay(retryAttempt)
 				zlog.Warnf("%s [AutoSSH] ⏳ Retrying in %s (consecutive failures=%d)", TAG, delay, retryAttempt)
-				if !waitRetry(ctx, delay) {
+				wokeByNetwork, ok := waitRetryOrNetworkChange(ctx, delay)
+				if !ok {
 					return
+				}
+				if wokeByNetwork {
+					retryAttempt = 0
 				}
 				continue
 			}
@@ -269,11 +296,21 @@ func startSshTProxy(configJson string) int {
 				return true
 			})
 
+			if networkResetPending.Swap(false) {
+				retryAttempt = 0
+				drainNetworkNotify()
+				zlog.Infof("%s [AutoSSH] ⚡ Reconnecting immediately after physical network change", TAG)
+				continue
+			}
 			retryAttempt++
 			delay := autoSSHRetryDelay(retryAttempt)
 			zlog.Warnf("%s [AutoSSH] ⏳ Reconnecting in %s after disconnect (consecutive failures=%d)", TAG, delay, retryAttempt)
-			if !waitRetry(ctx, delay) {
+			wokeByNetwork, ok := waitRetryOrNetworkChange(ctx, delay)
+			if !ok {
 				return
+			}
+			if wokeByNetwork {
+				retryAttempt = 0
 			}
 		}
 	}()
@@ -315,10 +352,61 @@ func stopSshTProxy() {
 //
 // 同时丢弃 DNS 上游连接池/DoH 空闲连接：旧 socket 仍绑定在已失效的底层
 // 网络上，继续复用只会让切换后的首批查询超时。
+var (
+	networkNotifyCh     = make(chan struct{}, 1)
+	networkResetPending atomic.Bool
+	activeDialMu        sync.Mutex
+	activeDialCancel    context.CancelFunc
+)
+
+func setActiveDialCancel(cancel context.CancelFunc) {
+	activeDialMu.Lock()
+	activeDialCancel = cancel
+	activeDialMu.Unlock()
+}
+
+func clearActiveDialCancel() {
+	activeDialMu.Lock()
+	activeDialCancel = nil
+	activeDialMu.Unlock()
+}
+
+func cancelActiveDial() {
+	activeDialMu.Lock()
+	cancel := activeDialCancel
+	activeDialCancel = nil
+	activeDialMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func signalNetworkNotify() {
+	select {
+	case networkNotifyCh <- struct{}{}:
+	default:
+	}
+}
+
+func drainNetworkNotify() {
+	for {
+		select {
+		case <-networkNotifyCh:
+		default:
+			return
+		}
+	}
+}
+
 func notifyNetworkChanged() {
 	if lds := localDnsServer.Load(); lds != nil {
 		lds.dropUpstreamPools()
 	}
+	closeQuicConnCache()
+	clearIP4PAAAACache()
+	networkResetPending.Store(true)
+	cancelActiveDial()
+	signalNetworkNotify()
 	dropCurrentSSHSession("🌐 Network changed")
 }
 
@@ -445,6 +533,20 @@ func waitRetry(ctx context.Context, delay time.Duration) bool {
 		return false
 	case <-timer.C:
 		return true
+	}
+}
+
+func waitRetryOrNetworkChange(ctx context.Context, delay time.Duration) (wokeByNetwork bool, keepRunning bool) {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false, false
+	case <-networkNotifyCh:
+		networkResetPending.Store(false)
+		return true, true
+	case <-timer.C:
+		return false, true
 	}
 }
 

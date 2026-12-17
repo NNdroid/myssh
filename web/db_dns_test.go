@@ -51,8 +51,9 @@ func TestBuildProxyConfigJSON_DnsTunnel(t *testing.T) {
 		UdpCustomPaths:      24,
 		UdpCustomSockets:    3,
 		UdpCustomSendWindow: 192,
-		XhttpChunkSizeKB:    384,
-		HeartbeatIntervalMs: 17000,
+		XhttpChunkSizeKB:               384,
+		XhttpMaxConcurrentPollRequests: 12,
+		HeartbeatIntervalMs:            17000,
 	}
 	id, err := AddProfile(p)
 	if err != nil {
@@ -74,6 +75,7 @@ func TestBuildProxyConfigJSON_DnsTunnel(t *testing.T) {
 		got.UdpCustomSockets != p.UdpCustomSockets ||
 		got.UdpCustomSendWindow != p.UdpCustomSendWindow ||
 		got.XhttpChunkSizeKB != p.XhttpChunkSizeKB ||
+		got.XhttpMaxConcurrentPollRequests != p.XhttpMaxConcurrentPollRequests ||
 		got.HeartbeatIntervalMs != p.HeartbeatIntervalMs {
 		t.Fatalf("persisted DNS fields mismatch: %+v", got)
 	}
@@ -128,7 +130,7 @@ func TestBuildProxyConfigJSON_DnsTunnel(t *testing.T) {
 		cfg.UdpCustomSendWindow != p.UdpCustomSendWindow {
 		t.Fatalf("UDP SDK fields mismatch: %+v", cfg)
 	}
-	if cfg.XhttpChunkSizeKB != p.XhttpChunkSizeKB || cfg.HeartbeatIntervalMs != p.HeartbeatIntervalMs {
+	if cfg.XhttpChunkSizeKB != p.XhttpChunkSizeKB || cfg.XhttpMaxConcurrentPollRequests != p.XhttpMaxConcurrentPollRequests || cfg.HeartbeatIntervalMs != p.HeartbeatIntervalMs {
 		t.Fatalf("HTTP SDK tuning mismatch: %+v", cfg)
 	}
 }

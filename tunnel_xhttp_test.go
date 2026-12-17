@@ -43,9 +43,10 @@ func TestXHTTPStreamModeValidation(t *testing.T) {
 // passing the xhttp tuning options through Start(configJson).
 func TestXhttpTuningJSONTags(t *testing.T) {
 	b, err := json.Marshal(ProxyConfig{
-		XhttpPadding:      "400-600",
-		XhttpWindowSizeMB: 16,
-		XhttpMaxConns:     64,
+		XhttpPadding:                   "400-600",
+		XhttpWindowSizeMB:              16,
+		XhttpMaxConns:                  64,
+		XhttpMaxConcurrentPollRequests: 12,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -54,6 +55,7 @@ func TestXhttpTuningJSONTags(t *testing.T) {
 		`"xhttp_padding":"400-600"`,
 		`"xhttp_window_size_mb":16`,
 		`"xhttp_max_conns":64`,
+		`"xhttp_max_concurrent_poll_requests":12`,
 	} {
 		if !strings.Contains(string(b), want) {
 			t.Fatalf("missing %s in %s", want, b)
@@ -85,7 +87,7 @@ func TestDialXHTTPSDKTuningRejectedBeforeDial(t *testing.T) {
 		TunnelType:     "xhttp",
 		ProxyAddr:      "127.0.0.1:8080",
 		SshAddr:        "127.0.0.1:22",
-		ProxyAuthToken: "test-psk",
+		ProxyAuthToken: "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
 	}
 	cases := []struct {
 		name   string
@@ -94,6 +96,8 @@ func TestDialXHTTPSDKTuningRejectedBeforeDial(t *testing.T) {
 	}{
 		{"padding", func(c *ProxyConfig) { c.XhttpPadding = "not-a-padding-rule" }, "xhttp_padding"},
 		{"window", func(c *ProxyConfig) { c.XhttpWindowSizeMB = 65 }, "window_size_mb"},
+		{"poll_requests_neg", func(c *ProxyConfig) { c.XhttpMaxConcurrentPollRequests = -1 }, "max_concurrent_poll_requests"},
+		{"poll_requests_max", func(c *ProxyConfig) { c.XhttpMaxConcurrentPollRequests = 33 }, "max_concurrent_poll_requests"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -60,19 +60,20 @@ func dialXHTTPSDK(ctx context.Context, cfg ProxyConfig, tlsEnabled bool) (net.Co
 		return nil, fmt.Errorf("invalid xhttp_padding: %w", err)
 	}
 	client, err := xhttptunnel.NewClient(xhttptunnel.ClientConfig{
-		ServerURL:    serverURL,
-		PSK:          psk,
-		StreamMode:   streamMode,
-		SNI:          strings.TrimSpace(cfg.ServerName),
-		Host:         strings.TrimSpace(cfg.CustomHost),
-		ALPN:         normalizeXHTTPALPN(cfg.Alpn),
-		Fingerprint:  sdkCertificateFingerprint(cfg),
-		DialContext:  sdkTCPDialer(cfg),
-		QUICDial:     sdkQUICDialer(cfg),
-		ChunkSizeKB:  cfg.XhttpChunkSizeKB,
-		WindowSizeMB: cfg.XhttpWindowSizeMB,
-		MaxConns:     cfg.XhttpMaxConns,
-		Logger:       sdkZap("xhttp"),
+		ServerURL:                 serverURL,
+		PSK:                       psk,
+		StreamMode:                streamMode,
+		SNI:                       strings.TrimSpace(cfg.ServerName),
+		Host:                      strings.TrimSpace(cfg.CustomHost),
+		ALPN:                      normalizeXHTTPALPN(cfg.Alpn),
+		Fingerprint:               sdkCertificateFingerprint(cfg),
+		DialContext:               sdkTCPDialer(cfg),
+		QUICDial:                  sdkQUICDialer(cfg),
+		ChunkSizeKB:               cfg.XhttpChunkSizeKB,
+		WindowSizeMB:              cfg.XhttpWindowSizeMB,
+		MaxConns:                  cfg.XhttpMaxConns,
+		MaxConcurrentPollRequests: cfg.XhttpMaxConcurrentPollRequests,
+		Logger:                    sdkZap("xhttp"),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create xhttptunnel client: %w", err)
