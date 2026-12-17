@@ -33,11 +33,6 @@ var localDirectIPv6ProbeDial = func(ctx context.Context, target string) error {
 	return conn.Close()
 }
 
-type localDirectIPv6ProbeResult struct {
-	target string
-	err    error
-}
-
 func resetLocalDirectIPv6State() {
 	localDirectIPv6.mu.Lock()
 	defer localDirectIPv6.mu.Unlock()
@@ -95,45 +90,10 @@ func startLocalDirectIPv6Probe() {
 // remote diagnostic, but through dialProtected(). One success proves public
 // IPv6 reachability; all failures only mean that public IPv6 was not confirmed.
 func probeLocalDirectIPv6() bool {
-	if len(ipv6EgressProbeTargets) == 0 {
-		return false
-	}
-
-	ctx, cancel := context.WithTimeout(currentEngineCtx(), ipv6EgressProbeTimeout)
-	defer cancel()
-
 	probeDial := localDirectIPv6ProbeDial
-	results := make(chan localDirectIPv6ProbeResult, len(ipv6EgressProbeTargets))
-	for _, target := range ipv6EgressProbeTargets {
-		target := target
-		taskTrack()
-		go func() {
-			defer taskRelease()
-			err := probeDial(ctx, target)
-			select {
-			case results <- localDirectIPv6ProbeResult{target: target, err: err}:
-			case <-ctx.Done():
-			}
-		}()
-	}
-
-	remaining := len(ipv6EgressProbeTargets)
-	for remaining > 0 {
-		select {
-		case result := <-results:
-			remaining--
-			if result.err == nil {
-				cancel()
-				return true
-			}
-			if Debug {
-				zlog.Debugf("%s [IPv6-Direct] diagnostic probe failed target=%s err=%v", TAG, result.target, result.err)
-			}
-		case <-ctx.Done():
-			return false
-		}
-	}
-	return false
+	return probeAnyIPv6Target(ipv6EgressProbeTargets, "IPv6-Direct", func(ctx context.Context, target string) error {
+		return probeDial(ctx, target)
+	})
 }
 
 func localDirectIPv6State() int {

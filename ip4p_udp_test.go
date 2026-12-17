@@ -129,7 +129,7 @@ func TestDialTunnelHandsResolvedIP4PToUDPHandler(t *testing.T) {
 		_ = baseConn.Close() // 让 watchEngineCtx 的监视 goroutine 立即退出
 		return nil, errors.New("stop after capture")
 	})
-	defer delete(tunnelRegistry, name)
+	defer unregisterTunnel(name)
 
 	target := ip4POf(t, net.IPv4(127, 0, 0, 1), 12345)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

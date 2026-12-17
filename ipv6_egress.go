@@ -2,7 +2,6 @@ package myssh
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -217,21 +216,20 @@ type ipv6EgressProbeResult struct {
 	err    error
 }
 
-func probeIPv6Egress(client *ssh.Client) bool {
-	if client == nil || len(ipv6EgressProbeTargets) == 0 {
+func probeAnyIPv6Target(targets []string, logTag string, dial func(context.Context, string) error) bool {
+	if len(targets) == 0 {
 		return false
 	}
 
 	ctx, cancel := context.WithTimeout(currentEngineCtx(), ipv6EgressProbeTimeout)
 	defer cancel()
-	probeDial := ipv6EgressProbeDial
-	results := make(chan ipv6EgressProbeResult, len(ipv6EgressProbeTargets))
-	for _, target := range ipv6EgressProbeTargets {
+	results := make(chan ipv6EgressProbeResult, len(targets))
+	for _, target := range targets {
 		target := target
 		taskTrack()
 		go func() {
 			defer taskRelease()
-			err := probeDial(ctx, client, target)
+			err := dial(ctx, target)
 			select {
 			case results <- ipv6EgressProbeResult{target: target, err: err}:
 			case <-ctx.Done():
@@ -239,7 +237,7 @@ func probeIPv6Egress(client *ssh.Client) bool {
 		}()
 	}
 
-	remaining := len(ipv6EgressProbeTargets)
+	remaining := len(targets)
 	for remaining > 0 {
 		select {
 		case result := <-results:
@@ -249,13 +247,23 @@ func probeIPv6Egress(client *ssh.Client) bool {
 				return true
 			}
 			if Debug {
-				zlog.Debugf("%s [IPv6-Egress] diagnostic probe failed target=%s err=%v", TAG, result.target, result.err)
+				zlog.Debugf("%s [%s] diagnostic probe failed target=%s err=%v", TAG, logTag, result.target, result.err)
 			}
 		case <-ctx.Done():
 			return false
 		}
 	}
 	return false
+}
+
+func probeIPv6Egress(client *ssh.Client) bool {
+	if client == nil {
+		return false
+	}
+	probeDial := ipv6EgressProbeDial
+	return probeAnyIPv6Target(ipv6EgressProbeTargets, "IPv6-Egress", func(ctx context.Context, target string) error {
+		return probeDial(ctx, client, target)
+	})
 }
 
 func waitIPv6EgressMs(timeoutMs int) int {
@@ -373,8 +381,8 @@ func interceptedDNSReply(payload []byte) (reply []byte, handled bool, err error)
 }
 
 // egressAwareSocksHandler is now the unified TCP outbound entry point. UDP keeps
-// the existing mature single-path implementation; DNS is intercepted first so
-// all client A/AAAA answers populate the same cache used by TCP domain recovery.
+// the single-path implementation in SshProxyHandler (which already intercepts
+// port-53 DNS queries through interceptedDNSReply under UDP flood bounds).
 type egressAwareSocksHandler struct {
 	*SshProxyHandler
 }
@@ -384,24 +392,4 @@ func (h *egressAwareSocksHandler) TCPHandle(s *socks5.Server, c *net.TCPConn, r 
 		return h.handleUnifiedTCPConnect(c, r)
 	}
 	return h.SshProxyHandler.TCPHandle(s, c, r)
-}
-
-func (h *egressAwareSocksHandler) UDPHandle(s *socks5.Server, addr *net.UDPAddr, d *socks5.Datagram) error {
-	if d != nil && len(d.DstPort) == 2 && binary.BigEndian.Uint16(d.DstPort) == 53 {
-		replyData, handled, err := interceptedDNSReply(d.Data)
-		if handled {
-			if err != nil {
-				return err
-			}
-			if Debug {
-				req := new(dns.Msg)
-				if req.Unpack(d.Data) == nil && len(req.Question) > 0 {
-					zlog.Debugf("%s [Outbound-DNS] intercepted %s for %s", TAG, dns.TypeToString[req.Question[0].Qtype], req.Question[0].Name)
-				}
-			}
-			h.sendSocks5UDPResponse(s, addr, d.Atyp, d.DstAddr, d.DstPort, replyData)
-			return nil
-		}
-	}
-	return h.SshProxyHandler.UDPHandle(s, addr, d)
 }

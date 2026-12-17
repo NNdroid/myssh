@@ -1,7 +1,6 @@
 package myssh
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -74,8 +73,11 @@ func speedTestWithProgress(configJson, downUrl, upUrl string, upBytes int64, tim
 	defer conn.Close()
 	defer sshClient.Close()
 
+	transport := newSSHHTTPTransport(sshClient, time.Duration(timeoutMs)*time.Millisecond)
+	defer transport.CloseIdleConnections()
+
 	httpClient := &http.Client{
-		Transport: newSSHHTTPTransport(sshClient, time.Duration(timeoutMs)*time.Millisecond),
+		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -85,12 +87,12 @@ func speedTestWithProgress(configJson, downUrl, upUrl string, upBytes int64, tim
 	res := SpeedTestResult{}
 
 	// ── 下行 ──
-	if msg := runDownloadPhase(&res, httpClient, downUrl, timeoutMs, progress); msg != "" {
+	if msg := runDownloadPhase(ctx, &res, httpClient, downUrl, timeoutMs, progress); msg != "" {
 		return marshalPartialSpeedError(res, totalStart, msg)
 	}
 
 	// ── 上行 ──
-	if msg := runUploadPhase(&res, httpClient, upUrl, upBytes, timeoutMs, progress); msg != "" {
+	if msg := runUploadPhase(ctx, &res, httpClient, upUrl, upBytes, timeoutMs, progress); msg != "" {
 		return marshalPartialSpeedError(res, totalStart, msg)
 	}
 
@@ -112,9 +114,9 @@ func fillSpeedStats(n int64, start time.Time) (bps, mbps float64) {
 
 // runDownloadPhase 执行下行测速：GET url 并把响应体写入计数器。
 // 返回空串表示成功；否则为错误描述（由调用方并入部分结果 JSON）。
-func runDownloadPhase(res *SpeedTestResult, httpClient *http.Client, downUrl string, timeoutMs int, progress SpeedTestProgressCallback) string {
+func runDownloadPhase(parentCtx context.Context, res *SpeedTestResult, httpClient *http.Client, downUrl string, timeoutMs int, progress SpeedTestProgressCallback) string {
 	downUrl = ensureHTTPScheme(downUrl)
-	phaseCtx, phaseCancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
+	phaseCtx, phaseCancel := context.WithTimeout(parentCtx, time.Duration(timeoutMs)*time.Millisecond)
 	defer phaseCancel()
 
 	req, err := http.NewRequestWithContext(phaseCtx, "GET", downUrl, nil)
@@ -149,21 +151,61 @@ func runDownloadPhase(res *SpeedTestResult, httpClient *http.Client, downUrl str
 	return ""
 }
 
-// runUploadPhase 执行上行测速：以随机字节为 body、经计数 reader POST 上传。
-// 返回空串表示成功；否则为错误描述（由调用方并入部分结果 JSON）。
-func runUploadPhase(res *SpeedTestResult, httpClient *http.Client, upUrl string, upBytes int64, timeoutMs int, progress SpeedTestProgressCallback) string {
-	upUrl = ensureHTTPScheme(upUrl)
-	phaseCtx, phaseCancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
-	defer phaseCancel()
+// repeatChunkReader streams up to remaining bytes by repeating a fixed chunk
+// so upload speed tests do not allocate tens of megabytes of heap on mobile.
+type repeatChunkReader struct {
+	chunk     []byte
+	offset    int
+	remaining int64
+}
 
-	body := make([]byte, upBytes)
-	if _, err := rand.Read(body); err != nil {
+func newRandomUploadReader(totalBytes int64) io.Reader {
+	const chunkSize = 64 * 1024
+	n := chunkSize
+	if totalBytes < int64(n) {
+		n = int(totalBytes)
+	}
+	chunk := make([]byte, n)
+	if _, err := rand.Read(chunk); err != nil {
 		// 退化：零填充也足以测吞吐
 		zlog.Warnf("[SpeedTest] rand.Read failed, fall back to zero body: %v", err)
 	}
+	return &repeatChunkReader{chunk: chunk, remaining: totalBytes}
+}
+
+func (r *repeatChunkReader) Read(p []byte) (int, error) {
+	if r.remaining <= 0 {
+		return 0, io.EOF
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	maxRead := len(p)
+	if r.remaining < int64(maxRead) {
+		maxRead = int(r.remaining)
+	}
+	copied := 0
+	for copied < maxRead {
+		n := copy(p[copied:maxRead], r.chunk[r.offset:])
+		copied += n
+		r.offset += n
+		if r.offset >= len(r.chunk) {
+			r.offset = 0
+		}
+	}
+	r.remaining -= int64(copied)
+	return copied, nil
+}
+
+// runUploadPhase 执行上行测速：以随机字节流为 body、经计数 reader POST 上传。
+// 返回空串表示成功；否则为错误描述（由调用方并入部分结果 JSON）。
+func runUploadPhase(parentCtx context.Context, res *SpeedTestResult, httpClient *http.Client, upUrl string, upBytes int64, timeoutMs int, progress SpeedTestProgressCallback) string {
+	upUrl = ensureHTTPScheme(upUrl)
+	phaseCtx, phaseCancel := context.WithTimeout(parentCtx, time.Duration(timeoutMs)*time.Millisecond)
+	defer phaseCancel()
 
 	start := time.Now()
-	counter := &speedProgressReader{reader: bytes.NewReader(body), phase: "upload", start: start, callback: progress}
+	counter := &speedProgressReader{reader: newRandomUploadReader(upBytes), phase: "upload", start: start, callback: progress}
 	req, err := http.NewRequestWithContext(phaseCtx, "POST", upUrl, counter)
 	if err != nil {
 		return "up req: " + err.Error()

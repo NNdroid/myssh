@@ -63,10 +63,13 @@ var (
 // 若这里声明成 `int`，在 32 位 ABI（armeabi-v7a / x86）上经 JNI 传参会**截断**。
 func RegisterSocketMarkHelper(exePath string, appPID int64, mark int64) {
 	globalMarkClientMu.Lock()
-	defer globalMarkClientMu.Unlock()
-
+	prev := globalMarkClient
 	if exePath == "" || mark == 0 {
 		globalMarkClient = nil
+		globalMarkClientMu.Unlock()
+		if prev != nil {
+			prev.disable()
+		}
 		zlog.Infof("%s [Mark] ⚠️ Socket mark helper disabled (exe=%q mark=%d)", TAG, exePath, mark)
 		return
 	}
@@ -77,6 +80,10 @@ func RegisterSocketMarkHelper(exePath string, appPID int64, mark int64) {
 		exePath: exePath,
 		appPID:  int(appPID),
 		markVal: int(mark),
+	}
+	globalMarkClientMu.Unlock()
+	if prev != nil {
+		prev.disable()
 	}
 	zlog.Infof("%s [Mark] 🔧 Socket mark helper registered (exe=%s pid=%d mark=0x%x)", TAG, exePath, appPID, mark)
 }
@@ -213,6 +220,7 @@ func (c *socketMarkClient) probeRoundTrip(fd uintptr) error {
 		return fmt.Errorf("reading the PING response failed (helper may have crashed, hung, or su did not really escalate): %w", err)
 	}
 	if got := strings.TrimSpace(line); !strings.HasPrefix(got, "PONG") {
+		c.closeLocked()
 		return fmt.Errorf("unexpected PING response: %q", got)
 	}
 	zlog.Infof("%s [Mark-Diag]   PING/PONG OK => the pipe is up and the helper is alive", TAG)
@@ -227,6 +235,7 @@ func (c *socketMarkClient) probeRoundTrip(fd uintptr) error {
 		return fmt.Errorf("reading the MARK response failed: %w", err)
 	}
 	if got := strings.TrimSpace(line); got != "OK" {
+		c.closeLocked()
 		return fmt.Errorf("helper refused to set the mark: %s -- "+
 			"EPERM=the helper lacks CAP_NET_ADMIN (su did not really escalate, or SELinux blocked it), "+
 			"ESRCH=process %d is dead, ENOSYS=the kernel does not support the required syscall", got, c.appPID)
@@ -396,10 +405,13 @@ func (c *socketMarkClient) readAckLine() (string, error) {
 		res <- ackResult{line: line, err: err}
 	}()
 
+	timer := time.NewTimer(markAckTimeout)
+	defer timer.Stop()
+
 	select {
 	case r := <-res:
 		return r.line, r.err
-	case <-time.After(markAckTimeout):
+	case <-timer.C:
 		// 整条管道作废：杀掉 helper 让阻塞中的 ReadString 返回，下次
 		// ensureLocked 重新拉起。closeLocked 要求持有 c.mu——调用方都在锁内。
 		c.closeLocked()

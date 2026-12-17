@@ -8,12 +8,10 @@ import (
 	"net"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/miekg/dns"
 	"github.com/txthinking/socks5"
 )
 
@@ -32,24 +30,9 @@ var (
 // logDirectDialFailure 按目标去重地记一条直连拨号失败：同一目标在
 // rateLimitedLogInterval 内只记一次。失败本身不吞 —— 调用方仍要 return err。
 func logDirectDialFailure(target string, err error) {
-	if directDialLogCount.Load() > rateLimitedLogMaxKeys {
-		directDialLogTimes.Range(func(k, _ interface{}) bool {
-			directDialLogTimes.Delete(k)
-			return true
-		})
-		directDialLogCount.Store(0)
+	if allowRateLimitedLog(&directDialLogTimes, &directDialLogCount, target) {
+		zlog.Errorf("%s [ROUTER-Direct] ❌ Failed to establish direct UDP -> %s: %v", TAG, target, err)
 	}
-
-	now := time.Now()
-	if prev, ok := directDialLogTimes.LoadOrStore(target, now); ok {
-		if now.Sub(prev.(time.Time)) < rateLimitedLogInterval {
-			return
-		}
-		directDialLogTimes.Store(target, now)
-	} else {
-		directDialLogCount.Add(1)
-	}
-	zlog.Errorf("%s [ROUTER-Direct] ❌ Failed to establish direct UDP -> %s: %v", TAG, target, err)
 }
 
 type SshProxyHandler struct {
@@ -156,34 +139,19 @@ func (h *SshProxyHandler) UDPHandle(s *socks5.Server, addr *net.UDPAddr, d *sock
 		zlog.Debugf("%s [SOCKS5-UDP] 📨 Received uplink data | Client: %s | Target: %s | Length: %d bytes", TAG, addr.String(), targetAddrStr, len(d.Data))
 	}
 
-	// 劫持 DNS
+	// 劫持客户端入站 DNS（port 53），在并发与 panic 防护之后执行，
+	// 确保 DNS 洪水同样受 udpHandleMaxInFlight 限流保护。
 	if dstPort == 53 {
-		gc := globalConfig.Load()
-		isConfiguredDNS := strings.Contains(gc.LocalDnsServer, targetAddrStr) ||
-			strings.Contains(gc.RemoteDnsServer, targetAddrStr)
-
-		if !isConfiguredDNS {
-			if Debug {
-				zlog.Debugf("%s [SOCKS5-UDP] 🔍 Triggered DNS hijack -> Target: %s", TAG, targetAddrStr)
-			}
-			reqMsg := new(dns.Msg)
-			if err := reqMsg.Unpack(d.Data); err != nil {
-				zlog.Errorf("%s [SOCKS5-UDP] ❌ Failed to parse native DNS: %v", TAG, err)
+		replyData, handled, err := interceptedDNSReply(d.Data)
+		if handled {
+			if err != nil {
 				return err
 			}
-
-			if lds := localDnsServer.Load(); lds != nil {
-				replyData, err := lds.HandleDNSRequestPacked(reqMsg)
-				if err == nil {
-					h.sendSocks5UDPResponse(s, addr, d.Atyp, d.DstAddr, d.DstPort, replyData)
-				}
-				// 无论成功与否，DNS 包都不再进入 UDP 转发路径
-				return err
-			}
-		} else {
 			if Debug {
-				zlog.Debugf("%s [SOCKS5-UDP] 🛡️ Target is a configured DNS server (%s), skipping hijack and executing standard routing", TAG, targetAddrStr)
+				zlog.Debugf("%s [SOCKS5-UDP] 🔍 Intercepted DNS query -> Target: %s", TAG, targetAddrStr)
 			}
+			h.sendSocks5UDPResponse(s, addr, d.Atyp, d.DstAddr, d.DstPort, replyData)
+			return nil
 		}
 	}
 
@@ -242,36 +210,7 @@ func (h *SshProxyHandler) UDPHandle(s *socks5.Server, addr *net.UDPAddr, d *sock
 				if Debug {
 					zlog.Debugf("%s [ROUTER-Direct] 🟢 Created new local direct session -> %s", TAG, sessionKey)
 				}
-				taskTrack()
-				// 复制地址切片，防止 datagram 复用导致数据竞争
-				dstAddrCopy := slices.Clone(d.DstAddr)
-				dstPortCopy := slices.Clone(d.DstPort)
-				go func(conn net.Conn, key string, dstAtyp byte, dstAddr []byte, dstPortBytes []byte, clientAddr *net.UDPAddr) {
-					defer taskRelease()
-					defer conn.Close()
-					defer udpNatMap.CompareAndDelete(key, conn)
-
-					// 下行读缓冲用 9KB 专用池：会话存续期间缓冲被阻塞的 Read
-					// 长期占住，64KB 池会把每会话常驻内存放大 7 倍（上限见
-					// socks_server.go udpDownlinkBufSize 注释）。
-					bufPtr := udpDownlinkBufPool.Get().(*[]byte)
-					buf := (*bufPtr)[:cap(*bufPtr)]
-					defer udpDownlinkBufPool.Put(bufPtr)
-
-					for {
-						n, err := conn.Read(buf)
-						if err != nil {
-							if Debug {
-								zlog.Debugf("%s [ROUTER-Direct] 🔴 Direct downlink read ended -> Session: %s | Reason: %v", TAG, key, err)
-							}
-							break
-						}
-						if Debug {
-							zlog.Debugf("%s [ROUTER-Direct] 📥 Received downlink direct data -> Session: %s | Length: %d bytes", TAG, key, n)
-						}
-						h.sendSocks5UDPResponse(s, clientAddr, dstAtyp, dstAddr, dstPortBytes, buf[:n])
-					}
-				}(uc, sessionKey, d.Atyp, dstAddrCopy, dstPortCopy, addr)
+				h.startUDPDownlink(s, &udpNatMap, sessionKey, uc, addr, d, "ROUTER-Direct")
 			}
 		}
 
@@ -369,33 +308,7 @@ func (h *SshProxyHandler) UDPHandle(s *socks5.Server, addr *net.UDPAddr, d *sock
 			if Debug {
 				zlog.Debugf("%s [ROUTER-Proxy] 🟢 Created new proxy session (UDPGW) -> Client: %s | Tunnel target: %s", TAG, sessionKey, targetAddrStr)
 			}
-			taskTrack()
-			dstAddrCopy := slices.Clone(d.DstAddr)
-			dstPortCopy := slices.Clone(d.DstPort)
-			go func(conn net.Conn, clientAddr *net.UDPAddr, key string, dstAtyp byte, dstAddr []byte, dstPortBytes []byte) {
-				defer taskRelease()
-				defer conn.Close()
-				defer udpgwMap.CompareAndDelete(key, conn)
-
-				// 同直连路径：9KB 专用池，理由见 udpDownlinkBufSize 注释。
-				bufPtr := udpDownlinkBufPool.Get().(*[]byte)
-				buf := (*bufPtr)[:cap(*bufPtr)]
-				defer udpDownlinkBufPool.Put(bufPtr)
-
-				for {
-					n, rerr := conn.Read(buf)
-					if rerr != nil {
-						if Debug {
-							zlog.Debugf("%s [ROUTER-Proxy] 🔴 Proxy downlink read ended -> Session: %s | Reason: %v", TAG, key, rerr)
-						}
-						break
-					}
-					if Debug {
-						zlog.Debugf("%s [ROUTER-Proxy] 📥 Received downlink proxy data -> Session: %s | Payload: %d bytes", TAG, key, n)
-					}
-					h.sendSocks5UDPResponse(s, clientAddr, dstAtyp, dstAddr, dstPortBytes, buf[:n])
-				}
-			}(dconn, addr, sessionKey, d.Atyp, dstAddrCopy, dstPortCopy)
+			h.startUDPDownlink(s, &udpgwMap, sessionKey, dconn, addr, d, "ROUTER-Proxy")
 
 			return dconn, nil
 		})
@@ -424,6 +337,49 @@ func (h *SshProxyHandler) UDPHandle(s *socks5.Server, addr *net.UDPAddr, d *sock
 		}
 	}
 	return err
+}
+
+// startUDPDownlink spawns the pooled downlink reader for a direct NAT or UDPGW session.
+func (h *SshProxyHandler) startUDPDownlink(
+	s *socks5.Server,
+	m *sync.Map,
+	sessionKey string,
+	conn net.Conn,
+	clientAddr *net.UDPAddr,
+	d *socks5.Datagram,
+	logTag string,
+) {
+	taskTrack()
+	// 复制地址切片，防止 datagram 复用导致数据竞争
+	dstAtyp := d.Atyp
+	dstAddrCopy := slices.Clone(d.DstAddr)
+	dstPortCopy := slices.Clone(d.DstPort)
+	go func() {
+		defer taskRelease()
+		defer conn.Close()
+		defer m.CompareAndDelete(sessionKey, conn)
+
+		// 下行读缓冲用 9KB 专用池：会话存续期间缓冲被阻塞的 Read
+		// 长期占住，64KB 池会把每会话常驻内存放大 7 倍（上限见
+		// socks_server.go udpDownlinkBufSize 注释）。
+		bufPtr := udpDownlinkBufPool.Get().(*[]byte)
+		buf := (*bufPtr)[:cap(*bufPtr)]
+		defer udpDownlinkBufPool.Put(bufPtr)
+
+		for {
+			n, err := conn.Read(buf)
+			if err != nil {
+				if Debug {
+					zlog.Debugf("%s [%s] 🔴 Downlink read ended -> Session: %s | Reason: %v", TAG, logTag, sessionKey, err)
+				}
+				break
+			}
+			if Debug {
+				zlog.Debugf("%s [%s] 📥 Received downlink data -> Session: %s | Length: %d bytes", TAG, logTag, sessionKey, n)
+			}
+			h.sendSocks5UDPResponse(s, clientAddr, dstAtyp, dstAddrCopy, dstPortCopy, buf[:n])
+		}
+	}()
 }
 
 // sendSocks5UDPResponse 打包 SOCKS5 UDP 回程报文并写回客户端

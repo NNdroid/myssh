@@ -187,25 +187,31 @@ func nonProxyable(addr netip.Addr) bool {
 // key 直接用目标字符串，不再拼 "domain:"/"ip:" 前缀：ShouldDirect 里 IP 与
 // 域名两条分支互斥（取决于 ParseAddr 是否成功），同一字符串不可能既走 IP 分支
 // 又走域名分支，键空间天然不相交，前缀是多余的（还多一次拼接分配）。
-func (r *GeoRouter) logRateLimited(key string, emit func()) {
-	if r.rateLogCount.Load() > rateLimitedLogMaxKeys {
-		r.rateLogTimes.Range(func(k, _ interface{}) bool {
-			r.rateLogTimes.Delete(k)
+func allowRateLimitedLog(times *sync.Map, count *atomic.Int64, key string) bool {
+	if count.Load() > rateLimitedLogMaxKeys {
+		times.Range(func(k, _ interface{}) bool {
+			times.Delete(k)
 			return true
 		})
-		r.rateLogCount.Store(0)
+		count.Store(0)
 	}
 
 	now := time.Now()
-	if prev, ok := r.rateLogTimes.LoadOrStore(key, now); ok {
+	if prev, ok := times.LoadOrStore(key, now); ok {
 		if now.Sub(prev.(time.Time)) < rateLimitedLogInterval {
-			return
+			return false
 		}
-		r.rateLogTimes.Store(key, now)
+		times.Store(key, now)
 	} else {
-		r.rateLogCount.Add(1)
+		count.Add(1)
 	}
-	emit()
+	return true
+}
+
+func (r *GeoRouter) logRateLimited(key string, emit func()) {
+	if allowRateLimitedLog(&r.rateLogTimes, &r.rateLogCount, key) {
+		emit()
+	}
 }
 
 // ShouldDirect 判断目标 host 是否直连。

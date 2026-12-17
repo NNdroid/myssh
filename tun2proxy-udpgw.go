@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/miekg/dns"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -65,30 +64,12 @@ func dialTun2proxyUdpgw(ctx context.Context, sshClient *ssh.Client, udpgwServerA
 	if err != nil {
 		return nil, err
 	}
-
-	var targetIP net.IP
-	if ip := net.ParseIP(host); ip != nil {
-		targetIP = ip
-	} else {
-		ips := GetCachedIPs(host)
-		// 优先 IPv4：服务器路径可能没有可用的 IPv6 出口，v6 优先会选到
-		// 不可达地址；仅在没有任何 v4 结果时才回退 v6。
-		for _, ip := range ips {
-			if ip.To4() != nil {
-				targetIP = ip
-				break
-			}
-		}
-		if targetIP == nil && len(ips) > 0 {
-			targetIP = ips[0]
-		}
-		if targetIP == nil {
-			targetIP = ResolveOne(host, dns.TypeA)
-			if targetIP == nil {
-				targetIP = ResolveOne(host, dns.TypeAAAA)
-			}
-		}
+	portValue, perr := strconv.ParseUint(portStr, 10, 16)
+	if perr != nil {
+		return nil, fmt.Errorf("invalid destination port %q: %w", portStr, perr)
 	}
+
+	targetIP := resolveUdpgwTargetIP(host)
 
 	underlyingConn, err := sshClient.DialContext(ctx, "tcp", udpgwServerAddr)
 	if err != nil {
@@ -99,7 +80,6 @@ func dialTun2proxyUdpgw(ctx context.Context, sshClient *ssh.Client, udpgwServerA
 		zlog.Debugf("%s [UDPGW-Dial] 🟢 Underlying TCP tunnel established successfully", TAG)
 	}
 
-	portValue, _ := strconv.Atoi(portStr)
 	portBytes := make([]byte, 2)
 	binary.BigEndian.PutUint16(portBytes, uint16(portValue))
 
@@ -145,70 +125,14 @@ func (c *UdpgwConn) keepAliveLoop() {
 	// tun2proxy Keepalive 帧结构: [LEN: 3] [FLAG: 0x01] [CONN_ID: 1]
 	keepalivePkt := []byte{0x00, 0x03, UdpgwFlagKeepalive, 0x00, 0x01}
 
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
-
-	// 初始心跳，失败 retry 3 次
-	var initialErr error
-	for i := 0; i < 3; i++ {
-		// 递增退避，给通道一点喘息 (首包，SSH 通道可能尚在建连)
-		time.Sleep(time.Duration(i+1) * time.Millisecond * 100)
-
-		c.writeLock.Lock()
-		_, initialErr = c.Conn.Write(keepalivePkt)
-		c.writeLock.Unlock()
-
-		if initialErr == nil {
-			break // successfully info
-		}
-		if Debug {
-			zlog.Warnf("%s [UDPGW-Daemon] ⚠️ Initial Keepalive attempt %d failed: %v", TAG, i+1, initialErr)
-		}
-	}
-
-	// 重试 3 次仍 failed，关闭连接并广播 channel
-	if initialErr != nil {
-		zlog.Errorf("%s [UDPGW-Daemon] ❌ Failed to send initial Keepalive after retries: %v", TAG, initialErr)
-		c.Close()
-		return
-	}
-
-	if Debug {
-		zlog.Debugf("%s [UDPGW-Daemon] 🚀 Initial Keepalive sent successfully", TAG)
-	}
-
-	for {
-		select {
-		case <-ticker.C:
-		case <-c.closed:
-			return
-		}
-
-		// 双向超时检测，45 秒无 downlink 判死
-		last := c.lastActive.Load()
-		if time.Now().Unix()-last > 45 {
-			zlog.Errorf("%s [UDPGW-Daemon] ❌ Server heartbeat timeout (45s), connection dead", TAG)
-			c.Close()
-			return
-		}
-
-		// 发送心跳
+	runUdpgwKeepAlive("UDPGW-Daemon", c.closed, &c.lastActive, func() error {
 		c.writeLock.Lock()
 		_, err := c.Conn.Write(keepalivePkt)
 		c.writeLock.Unlock()
-
-		// 检查是否因主动 closed 退出
-		if err != nil {
-			select {
-			case <-c.closed:
-				return // 正常退出
-			default:
-			}
-			zlog.Errorf("%s [UDPGW-Daemon] ❌ Failed to write Keepalive: %v", TAG, err)
-			c.Close()
-			return
-		}
-	}
+		return err
+	}, func() {
+		c.Close()
+	})
 }
 
 func (c *UdpgwConn) Write(payload []byte) (int, error) {

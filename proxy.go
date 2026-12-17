@@ -86,7 +86,10 @@ type TunnelProtocol struct {
 	SharedSocket bool
 }
 
-var tunnelRegistry = make(map[string]TunnelProtocol)
+var (
+	tunnelRegistry   = make(map[string]TunnelProtocol)
+	tunnelRegistryMu sync.RWMutex
+)
 
 // RegisterTunnel 注册隧道实现。各 tunnel_*.go 在 init 中自注册；
 // name 为配置名（如 "h2"/"grpc"），network 为底层网络需求，handler 为握手逻辑。
@@ -101,16 +104,27 @@ func RegisterSharedSocketTunnel(name string, network string, handler TunnelHandl
 }
 
 func registerTunnel(name string, network string, handler TunnelHandler, sharedSocket bool) {
+	tunnelRegistryMu.Lock()
 	tunnelRegistry[name] = TunnelProtocol{
 		Network:      network,
 		Handler:      handler,
 		SharedSocket: sharedSocket,
 	}
+	tunnelRegistryMu.Unlock()
+}
+
+func unregisterTunnel(name string) {
+	tunnelRegistryMu.Lock()
+	delete(tunnelRegistry, name)
+	tunnelRegistryMu.Unlock()
 }
 
 // GetTunnel 按名查找隧道协议；未注册时报错。
 func GetTunnel(name string) (TunnelProtocol, error) {
-	if proto, ok := tunnelRegistry[name]; ok {
+	tunnelRegistryMu.RLock()
+	proto, ok := tunnelRegistry[name]
+	tunnelRegistryMu.RUnlock()
+	if ok {
 		return proto, nil
 	}
 	return TunnelProtocol{}, fmt.Errorf("unsupported tunnel type: %s", name)

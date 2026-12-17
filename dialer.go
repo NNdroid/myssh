@@ -285,9 +285,9 @@ func dialTunnel(ctx context.Context, cfg ProxyConfig) (net.Conn, error) {
 		tunnelType = "raw"
 	}
 
-	proto, exists := tunnelRegistry[tunnelType]
-	if !exists {
-		return nil, fmt.Errorf("unsupported tunnel type: %s", tunnelType)
+	proto, err := GetTunnel(tunnelType)
+	if err != nil {
+		return nil, err
 	}
 
 	target := cfg.ProxyAddr
@@ -299,7 +299,6 @@ func dialTunnel(ctx context.Context, cfg ProxyConfig) (net.Conn, error) {
 	zlog.Infof("%s [Tunnel] 1. Preparing to establish underlying connection, Target: %s, Mode: %s, Network requirement: %s", TAG, target, tunnelType, proto.Network)
 
 	var baseConn net.Conn
-	var err error
 
 	//  info
 	switch proto.Network {

@@ -5,7 +5,104 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync/atomic"
+	"time"
+
+	"github.com/miekg/dns"
 )
+
+// resolveUdpgwTargetIP prefers cached IPv4 over IPv6, then falls back to DNS resolution
+// so both Badvpn and Tun2Proxy UDPGW share consistent local cache and fallback order.
+func resolveUdpgwTargetIP(host string) net.IP {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip
+	}
+	ips := GetCachedIPs(host)
+	for _, candidate := range ips {
+		if candidate.To4() != nil {
+			return candidate
+		}
+	}
+	if len(ips) > 0 {
+		return ips[0]
+	}
+	if ip := ResolveOne(host, dns.TypeA); ip != nil {
+		return ip
+	}
+	return ResolveOne(host, dns.TypeAAAA)
+}
+
+func waitUdpgwClosedOr(closed <-chan struct{}, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-closed:
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// runUdpgwKeepAlive drives the initial keepalive handshake and periodic 15s keepalive
+// / 45s inactivity watchdog shared by both Badvpn and Tun2Proxy UDPGW connections.
+func runUdpgwKeepAlive(tag string, closed <-chan struct{}, lastActive *atomic.Int64, sendKeepalive func() error, closeConn func()) {
+	var initialErr error
+	for i := 0; i < 3; i++ {
+		if !waitUdpgwClosedOr(closed, time.Duration(i+1)*100*time.Millisecond) {
+			return
+		}
+		initialErr = sendKeepalive()
+		if initialErr == nil {
+			break
+		}
+		if Debug {
+			zlog.Warnf("%s [%s] ⚠️ Initial Keepalive attempt %d failed: %v", TAG, tag, i+1, initialErr)
+		}
+	}
+
+	if initialErr != nil {
+		select {
+		case <-closed:
+			return
+		default:
+		}
+		zlog.Errorf("%s [%s] ❌ Failed to send initial Keepalive after retries: %v", TAG, tag, initialErr)
+		closeConn()
+		return
+	}
+
+	if Debug {
+		zlog.Debugf("%s [%s] 🚀 Initial Keepalive sent successfully", TAG, tag)
+	}
+
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ticker.C:
+		case <-closed:
+			return
+		}
+
+		if time.Now().Unix()-lastActive.Load() > 45 {
+			zlog.Errorf("%s [%s] ❌ Server heartbeat timeout (45s), connection dead", TAG, tag)
+			closeConn()
+			return
+		}
+
+		if err := sendKeepalive(); err != nil {
+			select {
+			case <-closed:
+				return
+			default:
+			}
+			zlog.Errorf("%s [%s] ❌ Failed to write Keepalive: %v", TAG, tag, err)
+			closeConn()
+			return
+		}
+	}
+}
 
 // readUdpgwFrame 读取「2 字节帧长前缀 + 帧体」一帧到 bodyBuf，返回帧体长度。
 // tun2proxy 用大端、badvpn 用小端，由 byteOrder 决定。

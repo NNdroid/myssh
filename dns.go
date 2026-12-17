@@ -42,9 +42,10 @@ type LocalDnsServer struct {
 	lastSshClient   *ssh.Client
 
 	// 响应缓存
-	cache        map[string]dnsCacheEntry
-	cacheMu      sync.RWMutex
-	singleflight *singleflight.Group
+	cache         map[string]dnsCacheEntry
+	cacheMu       sync.RWMutex
+	singleflight  *singleflight.Group
+	cleanupNotify chan struct{}
 
 	closeChan chan struct{}
 	closeOnce sync.Once
@@ -61,6 +62,7 @@ func NewLocalDnsServer(udpgwAddr string, udpgwVersion string) *LocalDnsServer {
 		UdpgwVersion:    udpgwVersion,
 		singleflight:    &singleflight.Group{},
 		cache:           make(map[string]dnsCacheEntry),
+		cleanupNotify:   make(chan struct{}, 1),
 		closeChan:       make(chan struct{}),
 		directUdpClient: &dns.Client{Net: "udp", Timeout: 5 * time.Second},
 	}
@@ -93,6 +95,10 @@ func (l *LocalDnsServer) dropUpstreamPools() {
 		})
 	}
 
+	l.closeDoHClients()
+}
+
+func (l *LocalDnsServer) closeDoHClients() {
 	l.dohMu.Lock()
 	if l.directDoH != nil {
 		l.directDoH.CloseIdleConnections()
@@ -151,6 +157,8 @@ func (l *LocalDnsServer) cacheCleanupLoop() {
 		select {
 		case <-ticker.C:
 			l.cleanupExpiredCache()
+		case <-l.cleanupNotify:
+			l.cleanupExpiredCache()
 		case <-l.closeChan:
 			zlog.Infof("%s [DNS-Server] 🛑 DNS cache cleanup daemon safely exited", TAG)
 			return
@@ -165,18 +173,14 @@ func (l *LocalDnsServer) cacheCleanupLoop() {
 // decayed TTLs applied, ready to write to the wire); otherwise it returns a
 // structured reply (ID already set). At least one of the two is non-nil.
 func (l *LocalDnsServer) lookupDNS(requestMsg *dns.Msg) ([]byte, *dns.Msg, string, error) {
-	domainName := "unknown"
-	qtypeStr := "unknown"
-	var cacheKey string
-	var cleanDomain string
-
-	if len(requestMsg.Question) > 0 {
-		q := requestMsg.Question[0]
-		domainName = q.Name
-		cleanDomain = strings.TrimSuffix(domainName, ".")
-		qtypeStr = dns.TypeToString[q.Qtype]
-		cacheKey = domainName + "-" + strconv.Itoa(int(q.Qtype))
+	if requestMsg == nil || len(requestMsg.Question) == 0 {
+		return nil, nil, "", fmt.Errorf("empty dns question")
 	}
+	q := requestMsg.Question[0]
+	domainName := q.Name
+	cleanDomain := strings.TrimSuffix(domainName, ".")
+	qtypeStr := dns.TypeToString[q.Qtype]
+	cacheKey := domainName + "-" + strconv.Itoa(int(q.Qtype))
 
 	isDirect := false
 	if gr := globalRouter.Load(); gr != nil {
@@ -253,9 +257,11 @@ func (l *LocalDnsServer) lookupDNS(requestMsg *dns.Msg) ([]byte, *dns.Msg, strin
 				break
 			}
 			// 退避只发生在还有下一次尝试时：末次失败后再睡 300ms 纯属白等，
-			// 拖慢的是 DNS 服务每请求 goroutine 的回收。
+			// 拖慢的是 DNS 服务每请求 goroutine 的回收；关闭期间立即退出。
 			if attempt < 3 {
-				time.Sleep(300 * time.Millisecond)
+				if !l.waitRetry(300 * time.Millisecond) {
+					return nil, context.Canceled
+				}
 			}
 		}
 
@@ -289,7 +295,14 @@ func (l *LocalDnsServer) lookupDNS(requestMsg *dns.Msg) ([]byte, *dns.Msg, strin
 				entry.msg = reply.Copy()
 			}
 			l.cache[cacheKey] = entry
+			cacheSize := len(l.cache)
 			l.cacheMu.Unlock()
+			if cacheSize >= CacheCleanupThreshold && l.cleanupNotify != nil {
+				select {
+				case l.cleanupNotify <- struct{}{}:
+				default:
+				}
+			}
 		}
 
 		// Serve this request from the cache as well so the packed and fallback
@@ -429,42 +442,51 @@ func (l *LocalDnsServer) resolveUDP(req *dns.Msg, addr string, isDirect bool, ss
 	return reply, nil
 }
 
+func (l *LocalDnsServer) resolveStream(
+	req *dns.Msg,
+	addr string,
+	logPrefix string,
+	getConn func(addr string, isDirect bool, client *ssh.Client, forceNew bool) (*dns.Conn, string, error),
+	putConn func(conn *dns.Conn, poolKey string),
+	isDirect bool,
+	sshClient *ssh.Client,
+	forceNew bool,
+) (*dns.Msg, error) {
+	start := time.Now()
+	conn, poolKey, err := getConn(addr, isDirect, sshClient, forceNew)
+	if err != nil {
+		return nil, err
+	}
+
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := conn.WriteMsg(req); err != nil {
+		conn.Close()
+		return nil, err
+	}
+
+	reply, err := conn.ReadMsg()
+	if err != nil {
+		conn.Close()
+		return reply, err
+	}
+	// 应答与请求不匹配：连接可能已串线（上一次查询的迟到应答或注入），
+	// 绝不能归还连接池，按失败关闭处理。
+	if verr := validateUpstreamReply(req, reply); verr != nil {
+		conn.Close()
+		zlog.Warnf("%s [%s] ⚠️ %v", TAG, logPrefix, verr)
+		return nil, verr
+	}
+	putConn(conn, poolKey)
+	zlog.Debugf("%s [%s] ✅ Resolution completed | Latency: %dms", TAG, logPrefix, time.Since(start).Milliseconds())
+	return reply, nil
+}
+
 func (l *LocalDnsServer) resolveTCP(req *dns.Msg, addr string, isDirect bool, sshClient *ssh.Client, forceNew bool) (*dns.Msg, error) {
 	addr = strings.TrimPrefix(addr, "tcp://")
 	if !strings.Contains(addr, ":") {
 		addr += ":53"
 	}
-
-	start := time.Now()
-	// 取带 poolKey 的连接
-	tcpConn, poolKey, err := l.getTcpConnFromPool(addr, isDirect, sshClient, forceNew)
-	if err != nil {
-		return nil, err
-	}
-
-	tcpConn.SetDeadline(time.Now().Add(5 * time.Second))
-	if err := tcpConn.WriteMsg(req); err != nil {
-		tcpConn.Close()
-		return nil, err
-	}
-
-	reply, err := tcpConn.ReadMsg()
-	if err == nil {
-		// 应答与请求不匹配：连接可能已串线（上一次查询的迟到应答或注入），
-		// 绝不能归还连接池，按失败关闭处理。
-		if verr := validateUpstreamReply(req, reply); verr != nil {
-			tcpConn.Close()
-			zlog.Warnf("%s [DNS-TCP] ⚠️ %v", TAG, verr)
-			return nil, verr
-		}
-		// 使用带 poolKey 的归还
-		l.putTcpConnToPool(tcpConn, poolKey)
-		zlog.Debugf("%s [DNS-TCP] ✅ Resolution completed | Latency: %dms", TAG, time.Since(start).Milliseconds())
-	} else {
-		tcpConn.Close()
-	}
-
-	return reply, err
+	return l.resolveStream(req, addr, "DNS-TCP", l.getTcpConnFromPool, l.putTcpConnToPool, isDirect, sshClient, forceNew)
 }
 
 func (l *LocalDnsServer) resolveDoH(req *dns.Msg, url string, isDirect bool, sshClient *ssh.Client) (*dns.Msg, error) {
@@ -519,37 +541,7 @@ func (l *LocalDnsServer) resolveDoT(req *dns.Msg, addr string, isDirect bool, ss
 	if !strings.Contains(addr, ":") {
 		addr += ":853"
 	}
-
-	start := time.Now()
-	// 取带 poolKey 的连接
-	dotConn, poolKey, err := l.getDoTConnFromPool(addr, isDirect, sshClient, forceNew)
-	if err != nil {
-		return nil, err
-	}
-
-	dotConn.SetDeadline(time.Now().Add(5 * time.Second))
-	if err := dotConn.WriteMsg(req); err != nil {
-		dotConn.Close()
-		return nil, err
-	}
-
-	reply, err := dotConn.ReadMsg()
-	if err == nil {
-		// 应答与请求不匹配：连接可能已串线（上一次查询的迟到应答或注入），
-		// 绝不能归还连接池，按失败关闭处理。
-		if verr := validateUpstreamReply(req, reply); verr != nil {
-			dotConn.Close()
-			zlog.Warnf("%s [DNS-DoT] ⚠️ %v", TAG, verr)
-			return nil, verr
-		}
-		// 使用带 poolKey 的归还
-		l.putDoTConnToPool(dotConn, poolKey)
-		zlog.Debugf("%s [DNS-DoT] ✅ Resolution completed | Latency: %dms", TAG, time.Since(start).Milliseconds())
-	} else {
-		dotConn.Close()
-	}
-
-	return reply, err
+	return l.resolveStream(req, addr, "DNS-DoT", l.getDoTConnFromPool, l.putDoTConnToPool, isDirect, sshClient, forceNew)
 }
 
 // ==================== DoH client 管理 ====================
@@ -739,6 +731,21 @@ func (l *LocalDnsServer) isShuttingDown() bool {
 	}
 }
 
+func (l *LocalDnsServer) waitRetry(d time.Duration) bool {
+	if l.closeChan == nil {
+		time.Sleep(d)
+		return true
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-l.closeChan:
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 func (l *LocalDnsServer) Stop() {
 	l.closeOnce.Do(func() {
 		close(l.closeChan)
@@ -756,6 +763,7 @@ func (l *LocalDnsServer) Stop() {
 			value.(*dnsConnPool).closeAll()
 			return true
 		})
+		l.closeDoHClients()
 	})
 }
 

@@ -111,8 +111,6 @@ func startSshTProxy(configJson string) int {
 	// DNS is a required local ingress in VPN/TProxy mode. A bind failure must
 	// fail Start instead of leaving a half-working engine that appears connected.
 	if lds != nil {
-		// DNS 绑定失败（端口被占、地址非法）会让 VPN 模式下所有域名解析失败，而会话仍显示
-		// 「已启动」。此处只留痕不中止：DNS 挂掉不必然影响 socks5 直连，但必须让排障者看得见。
 		if err := lds.Start(cfg.DnsAddr); err != nil {
 			msg := "local DNS failed to start on " + cfg.DnsAddr + ": " + err.Error()
 			zlog.Errorf("%s [Core] ❌ %s", TAG, msg)
@@ -457,6 +455,11 @@ func maintainKeepAlive(ctx context.Context, client *ssh.Client) {
 	ticker := time.NewTicker(18 * time.Second)
 	defer ticker.Stop()
 
+	const keepAliveTimeout = 8 * time.Second
+	timeoutTimer := time.NewTimer(keepAliveTimeout)
+	timeoutTimer.Stop()
+	defer timeoutTimer.Stop()
+
 	type keepAliveResult struct {
 		err      error
 		duration time.Duration
@@ -484,12 +487,15 @@ func maintainKeepAlive(ctx context.Context, client *ssh.Client) {
 				}
 			}()
 
+			timeoutTimer.Reset(keepAliveTimeout)
 			select {
 			case <-ctx.Done():
+				timeoutTimer.Stop()
 				client.Close()
 				return
 
 			case res := <-resCh:
+				timeoutTimer.Stop()
 				if res.err != nil {
 					zlog.Warnf("%s [AutoSSH] ⚠️ Failed to send heartbeat: %v (Preparing to disconnect and rebuild)", TAG, res.err)
 					client.Close()
@@ -497,7 +503,7 @@ func maintainKeepAlive(ctx context.Context, client *ssh.Client) {
 				}
 				zlog.Infof("%s [AutoSSH] 💓 Heartbeat normal | Latency: %dms", TAG, res.duration.Milliseconds())
 
-			case <-time.After(8 * time.Second):
+			case <-timeoutTimer.C:
 				zlog.Warnf("%s [AutoSSH] ⚠️ Heartbeat response timed out severely (suspected network freeze), forcibly cutting off and rebuilding", TAG)
 				client.Close()
 				return

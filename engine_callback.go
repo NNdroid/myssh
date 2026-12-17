@@ -141,6 +141,7 @@ func enqueueEngineEvent(ev engineEvent) {
 	engineQueueMu.Lock()
 	if len(engineQueue) >= engineQueueCap {
 		copy(engineQueue, engineQueue[1:])
+		engineQueue[len(engineQueue)-1] = engineEvent{}
 		engineQueue = engineQueue[:len(engineQueue)-1]
 		engineEventsDrop.Add(1)
 	}
@@ -159,6 +160,7 @@ func dispatchEngineEvents() {
 		}
 		ev := engineQueue[0]
 		copy(engineQueue, engineQueue[1:])
+		engineQueue[len(engineQueue)-1] = engineEvent{}
 		engineQueue = engineQueue[:len(engineQueue)-1]
 		engineQueueMu.Unlock()
 

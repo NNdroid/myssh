@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/miekg/dns"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -77,31 +76,9 @@ func dialBadvpnUdpgw(ctx context.Context, sshClient *ssh.Client, udpgwServerAddr
 	if err != nil {
 		return nil, err
 	}
-	ip := net.ParseIP(host)
+	ip := resolveUdpgwTargetIP(host)
 	if ip == nil {
-		// 与 tun2proxy 路径保持一致：先查本地分流 DNS 缓存，未命中再走
-		// ResolveOne。此前这里直查 net.DefaultResolver——VPN 模式下系统
-		// DNS 指向 tun 自身，既可能绕过劫持/分流，也可能把查询打回自己
-		// 形成回环，还丢掉了缓存收益。
-		ips := GetCachedIPs(host)
-		for _, candidate := range ips {
-			if candidate.To4() != nil {
-				ip = candidate
-				break
-			}
-		}
-		if ip == nil && len(ips) > 0 {
-			ip = ips[0]
-		}
-		if ip == nil {
-			ip = ResolveOne(host, dns.TypeA)
-		}
-		if ip == nil {
-			ip = ResolveOne(host, dns.TypeAAAA)
-		}
-		if ip == nil {
-			return nil, fmt.Errorf("no IP address for %s", host)
-		}
+		return nil, fmt.Errorf("no IP address for %s", host)
 	}
 	addr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(ip.String(), port))
 	if err != nil {
@@ -180,70 +157,14 @@ func (c *BadvpnUdpgwConn) keepAliveLoop() {
 	hb[0] = UDPGW_CLIENT_FLAG_KEEPALIVE
 	binary.LittleEndian.PutUint16(hb[1:], c.conID)
 
-	// ==========================================
-	// 初始"握手 retry"阶段
-	// SSH 通道刚建立，这里 retry 3 次
-	// ==========================================
-	var initialErr error
-	for i := 0; i < 3; i++ {
-		time.Sleep(time.Duration(i+1) * time.Millisecond * 100) // 递增退避
-		initialErr = c.writeFrame(hb)
-		if initialErr == nil {
-			break // 发送成功，结束 retry 循环
-		}
+	runUdpgwKeepAlive("UDPGW-keepAliveLoop", c.closed, &c.lastActive, func() error {
 		if Debug {
-			zlog.Warnf("%s [UDPGW-keepAliveLoop] ⚠️ Initial Keepalive attempt %d failed: %v", TAG, i+1, initialErr)
+			zlog.Debugf("%s [UDPGW-keepAliveLoop] 💓 Sending Keepalive (ID: %d)", TAG, c.conID)
 		}
-	}
-
-	if initialErr != nil {
-		zlog.Errorf("%s [UDPGW-keepAliveLoop] ❌ Failed to send initial Keepalive after retries: %v", TAG, initialErr)
-		c.Close() // 彻底失败，关闭连接
-		return
-	}
-
-	if Debug {
-		zlog.Debugf("%s [UDPGW-keepAliveLoop] 🚀 Initial Keepalive sent successfully (ID: %d)", TAG, c.conID)
-	}
-
-	// ==========================================
-	// 之后每 15 秒发一次心跳
-	// ==========================================
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ticker.C:
-		case <-c.closed:
-			return // 收到 closed 信号，正常退出
-		}
-
-		// 双向超时检测 (45 秒无活动即判死)
-		last := c.lastActive.Load()
-		if time.Now().Unix()-last > 45 {
-			zlog.Errorf("%s [UDPGW-keepAliveLoop] ❌ Server heartbeat timeout (45s), connection dead", TAG)
-			c.Close() // 判死关闭
-			return
-		}
-
-		if Debug {
-			zlog.Debugf("%s [UDPGW-keepAliveLoop] 💓 Sending Keepalive (ID: %d)\n", TAG, c.conID)
-		}
-
-		if err := c.writeFrame(hb); err != nil {
-			// 写失败。先检查 channel 是否已 closed，避免把主动关闭误报为错误。
-			select {
-			case <-c.closed:
-				return
-			default:
-			}
-
-			zlog.Errorf("%s [UDPGW-keepAliveLoop] ❌ Failed to write Keepalive: %v\n", TAG, err)
-			c.Close() // 心跳 abnormal，关闭并广播 closed 信号
-			return
-		}
-	}
+		return c.writeFrame(hb)
+	}, func() {
+		c.Close()
+	})
 }
 
 // Write 组装 UDPGW 上行帧并发送。注意：目标地址在 Dial 时已固定，writeFrame 内部加锁串行化写入。
