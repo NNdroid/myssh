@@ -87,6 +87,8 @@ func resolveEffectiveSocketBind(cfgBind string) (strict bool, iface string) {
 	strict = tproxyStrictBind
 	lockedIface := tproxyBindInterface
 	tproxyBindMu.RUnlock()
+	zlog.Debugf("%s [Mark] resolveBind: global(strict=%t iface=%q) cfgBind=%q",
+		TAG, strict, lockedIface, cfgBind)
 	if strict {
 		return true, lockedIface
 	}
@@ -136,7 +138,11 @@ func markSocketFD(fd uintptr, bindIface string, strict bool) error {
 	c := globalMarkClient
 	globalMarkClientMu.Unlock()
 	if c == nil || c.disabled.Load() {
+		zlog.Debugf("%s [Mark] SKIP: fd=%d strict=%t bindIface=%q helper=%v (no-op, dial continues)",
+			TAG, fd, strict, bindIface, c != nil)
 		if strict {
+			zlog.Warnf("%s [Mark] FAIL-CLOSED: fd=%d strict lock requested but sockmark helper unavailable (iface=%q)",
+				TAG, fd, bindIface)
 			return fmt.Errorf("%w: sockmark helper unavailable for interface %q", errStrictOutboundNetworkUnavailable, bindIface)
 		}
 		return nil
@@ -556,7 +562,11 @@ func androidMarkControl() func(network, address string, c syscall.RawConn) error
 func androidMarkControlForInterface(cfgBindInterface string) func(network, address string, c syscall.RawConn) error {
 	return func(network, address string, rc syscall.RawConn) error {
 		strict, bindIface := resolveEffectiveSocketBind(cfgBindInterface)
+		zlog.Debugf("%s [Mark] control: fd pending network=%s address=%s cfgBind=%q resolved(strict=%t bindIface=%q)",
+			TAG, network, address, cfgBindInterface, strict, bindIface)
 		if strict && bindIface == "" {
+			zlog.Warnf("%s [Mark] FAIL-CLOSED: strict lock requested but no interface resolved (network=%s address=%s)",
+				TAG, network, address)
 			return errStrictOutboundNetworkUnavailable
 		}
 		// 必须包在 Control 的回调里：此刻 socket 已创建、尚未 connect，
