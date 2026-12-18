@@ -14,6 +14,9 @@ import (
 // RegisterSocketMarkHelper 在非 Android 上是空操作。
 func RegisterSocketMarkHelper(exePath string, appPID int64, mark int64) {}
 
+// SetSocketBindInterface 在非 Android 上是空操作。
+func SetSocketBindInterface(strict bool, ifaceName string) {}
+
 // ProbeSocketMark 在非 Android 上恒为 0（不可用）—— 与"没有 helper"一致。
 func ProbeSocketMark() int64 { return 0 }
 
@@ -22,6 +25,8 @@ func markSocketFD(fd uintptr) {}
 
 // wrapSocketMark 在非 Android 上原样返回 dialer（不套任何 Control）。
 func wrapSocketMark(dialer *net.Dialer) *net.Dialer { return dialer }
+
+func wrapSocketMarkForInterface(dialer *net.Dialer, _ string) *net.Dialer { return dialer }
 
 func androidMarkControl() func(network, address string, c syscall.RawConn) error {
 	return func(network, address string, rc syscall.RawConn) error { return nil }

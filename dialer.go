@@ -27,7 +27,7 @@ func newProtectedDialer(cfg ProxyConfig, timeout time.Duration) *net.Dialer {
 	// 底层连接——都会被 TPROXY 抓回本地 socks5，再次分类为 direct 后再拨，
 	// 无限回环。mark 未启用（VPN 模式 / 非 tproxy）时 markSocketFD 是快速
 	// 空操作，无副作用；其它平台 wrapSocketMark 为恒等实现。
-	return wrapSocketMark(wrapAndroidProtect(dialer))
+	return wrapSocketMarkForInterface(wrapAndroidProtect(dialer), cfg.BindInterface)
 }
 
 func dialProtected(ctx context.Context, cfg ProxyConfig, network, address string, timeout time.Duration) (net.Conn, error) {
@@ -151,7 +151,7 @@ func dialSocket(ctx context.Context, cfg ProxyConfig, network, address string) (
 	// Apply SO_MARK for tproxy bypass（Android 有效，其它平台为空实现）。
 	// 与 protect 并联：protect 解决 VPN 模式的回环，mark 解决 tproxy 模式的回环。
 	// 两者都要在 DialContext 之前挂上 —— Control 回调在 socket 创建后、connect 前触发。
-	markDialer := wrapSocketMark(safeDialer)
+	markDialer := wrapSocketMarkForInterface(safeDialer, cfg.BindInterface)
 	matchDialerNetwork(markDialer, network)
 
 	if strings.HasPrefix(network, "udp") {

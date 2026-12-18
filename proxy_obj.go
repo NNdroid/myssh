@@ -64,6 +64,11 @@ func (p *SshTProxy) ProbeSocketMark() int64 {
 	return ProbeSocketMark()
 }
 
+// SetSocketBindInterface sets or clears strict physical-interface binding for TProxy sockets.
+func (p *SshTProxy) SetSocketBindInterface(strict bool, ifaceName string) {
+	SetSocketBindInterface(strict, ifaceName)
+}
+
 // GetIPv6EgressState returns available, unavailable, or unknown.
 func (p *SshTProxy) GetIPv6EgressState() string {
 	return ipv6EgressStateName()

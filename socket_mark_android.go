@@ -4,6 +4,7 @@ package myssh
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -53,7 +54,47 @@ type socketMarkClient struct {
 var (
 	globalMarkClient   *socketMarkClient
 	globalMarkClientMu sync.Mutex
+
+	tproxyBindMu        sync.RWMutex
+	tproxyStrictBind    bool
+	tproxyBindInterface string
+
+	errStrictOutboundNetworkUnavailable = errors.New("strict outbound network unavailable")
 )
+
+type markHelperRejectedError struct {
+	reply string
+}
+
+func (e markHelperRejectedError) Error() string {
+	return "helper rejected: " + e.reply
+}
+
+// SetSocketBindInterface configures strict physical-interface binding for Android TProxy sockets.
+// When strict is true and ifaceName is empty, outbound sockets fail closed instead of leaking
+// onto the system default route.
+func SetSocketBindInterface(strict bool, ifaceName string) {
+	iface := strings.TrimSpace(ifaceName)
+	tproxyBindMu.Lock()
+	tproxyStrictBind = strict
+	tproxyBindInterface = iface
+	tproxyBindMu.Unlock()
+	zlog.Infof("%s [Mark] Strict outbound interface updated (strict=%t iface=%q)", TAG, strict, iface)
+}
+
+func resolveEffectiveSocketBind(cfgBind string) (strict bool, iface string) {
+	tproxyBindMu.RLock()
+	strict = tproxyStrictBind
+	lockedIface := tproxyBindInterface
+	tproxyBindMu.RUnlock()
+	if strict {
+		return true, lockedIface
+	}
+	if lockedIface != "" {
+		return false, lockedIface
+	}
+	return false, strings.TrimSpace(cfgBind)
+}
 
 // RegisterSocketMarkHelper 由宿主（Kotlin）在 sockmark 辅助进程就绪后调用。
 //
@@ -88,21 +129,36 @@ func RegisterSocketMarkHelper(exePath string, appPID int64, mark int64) {
 	zlog.Infof("%s [Mark] 🔧 Socket mark helper registered (exe=%s pid=%d mark=0x%x)", TAG, exePath, appPID, mark)
 }
 
-// markSocketFD 请求为指定 fd 打 mark。失败只记录日志、绝不中断拨号 ——
-// 隧道能不能建起来不取决于 mark，mark 只决定"是否被 TPROXY 抓"。
-func markSocketFD(fd uintptr) {
+// markSocketFD 请求为指定 fd 打 mark（可选经 root helper 设 SO_BINDTODEVICE）。
+// 当处于严格网络锁定（strict=true）或明确绑定网卡时返回错误以阻断泄漏，否则仅记日志不中断拨号。
+func markSocketFD(fd uintptr, bindIface string, strict bool) error {
 	globalMarkClientMu.Lock()
 	c := globalMarkClient
 	globalMarkClientMu.Unlock()
 	if c == nil || c.disabled.Load() {
-		return
+		if strict {
+			return fmt.Errorf("%w: sockmark helper unavailable for interface %q", errStrictOutboundNetworkUnavailable, bindIface)
+		}
+		return nil
 	}
-	if err := c.request(fd); err != nil {
+	if err := c.requestWithBind(fd, bindIface); err != nil {
+		var rejected markHelperRejectedError
+		if errors.As(err, &rejected) && bindIface != "" {
+			zlog.Warnf("%s [Mark] ⚠️ bind+mark rejected (fd=%d iface=%q): %v", TAG, fd, bindIface, err)
+			if strict {
+				return fmt.Errorf("%w: %v", errStrictOutboundNetworkUnavailable, err)
+			}
+			return nil
+		}
 		// 连不上 helper（没启动 / 已退出）时标记为不可用，避免每次拨号都 fork 一次。
 		// 下次连接时 RegisterSocketMarkHelper 会重新建立。
-		zlog.Warnf("%s [Mark] ⚠️ mark request failed (fd=%d): %v — further marks disabled for this session", TAG, fd, err)
+		zlog.Warnf("%s [Mark] ⚠️ mark request failed (fd=%d iface=%q): %v — further marks disabled for this session", TAG, fd, bindIface, err)
 		c.disable()
+		if strict {
+			return fmt.Errorf("%w: %v", errStrictOutboundNetworkUnavailable, err)
+		}
 	}
+	return nil
 }
 
 // ProbeSocketMark 真正跑一次 mark 通路，确认「App 能借到自己的 fd 并让 root 成功设上 mark」。
@@ -422,6 +478,10 @@ func (c *socketMarkClient) readAckLine() (string, error) {
 // request 发一条 MARK 请求并等 ACK。整段在锁内串行执行 ——
 // 协议是行式请求/响应，并发交错会把 ACK 读串。
 func (c *socketMarkClient) request(fd uintptr) error {
+	return c.requestWithBind(fd, "")
+}
+
+func (c *socketMarkClient) requestWithBind(fd uintptr, bindIface string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -429,9 +489,16 @@ func (c *socketMarkClient) request(fd uintptr) error {
 		return err
 	}
 
-	if _, err := fmt.Fprintf(c.stdin, "MARK %d %d\n", fd, c.markVal); err != nil {
+	var writeErr error
+	iface := strings.TrimSpace(bindIface)
+	if iface != "" {
+		_, writeErr = fmt.Fprintf(c.stdin, "MARK %d %d %s\n", fd, c.markVal, iface)
+	} else {
+		_, writeErr = fmt.Fprintf(c.stdin, "MARK %d %d\n", fd, c.markVal)
+	}
+	if writeErr != nil {
 		c.closeLocked()
-		return fmt.Errorf("write MARK request: %w", err)
+		return fmt.Errorf("write MARK request: %w", writeErr)
 	}
 
 	line, err := c.readAckLine()
@@ -440,11 +507,15 @@ func (c *socketMarkClient) request(fd uintptr) error {
 	}
 	line = strings.TrimSpace(line)
 	if line == "OK" {
-		zlog.Debugf("%s [Mark] ✅ fd=%d marked with 0x%x", TAG, fd, c.markVal)
+		if iface != "" {
+			zlog.Debugf("%s [Mark] ✅ fd=%d bound=%s marked=0x%x", TAG, fd, iface, c.markVal)
+		} else {
+			zlog.Debugf("%s [Mark] ✅ fd=%d marked with 0x%x", TAG, fd, c.markVal)
+		}
 		return nil
 	}
 	// ERR <errno> <strerror>：helper 侧看得见具体原因，日志里保留原文便于真机定位。
-	return fmt.Errorf("helper rejected: %s", line)
+	return markHelperRejectedError{reply: line}
 }
 
 // wrapSocketMark 给 Dialer 套上 mark 请求的包装层，返回克隆后的新 Dialer。
@@ -452,6 +523,10 @@ func (c *socketMarkClient) request(fd uintptr) error {
 // 与 wrapAndroidProtect 同样的手法：克隆并串联原 Control，不改动调用方持有的实例。
 // 两个包装的顺序是 protect 在内、mark 在外 —— 它们都在同一个 fd 上动手，互不冲突。
 func wrapSocketMark(dialer *net.Dialer) *net.Dialer {
+	return wrapSocketMarkForInterface(dialer, "")
+}
+
+func wrapSocketMarkForInterface(dialer *net.Dialer, cfgBindInterface string) *net.Dialer {
 	if dialer == nil {
 		dialer = &net.Dialer{}
 	}
@@ -459,7 +534,7 @@ func wrapSocketMark(dialer *net.Dialer) *net.Dialer {
 	original := cloned.Control
 
 	cloned.Control = func(network, address string, c syscall.RawConn) error {
-		if err := androidMarkControl()(network, address, c); err != nil {
+		if err := androidMarkControlForInterface(cfgBindInterface)(network, address, c); err != nil {
 			return err
 		}
 		if original != nil {
@@ -475,15 +550,27 @@ func wrapSocketMark(dialer *net.Dialer) *net.Dialer {
 // 与 androidProtectControl 并联挂在同一个 Dialer 上：两者拿的是同一个 fd，
 // 但作用不同 —— protect() 解决 VPN 模式的回环，mark 解决 tproxy 模式的回环。
 func androidMarkControl() func(network, address string, c syscall.RawConn) error {
+	return androidMarkControlForInterface("")
+}
+
+func androidMarkControlForInterface(cfgBindInterface string) func(network, address string, c syscall.RawConn) error {
 	return func(network, address string, rc syscall.RawConn) error {
+		strict, bindIface := resolveEffectiveSocketBind(cfgBindInterface)
+		if strict && bindIface == "" {
+			return errStrictOutboundNetworkUnavailable
+		}
 		// 必须包在 Control 的回调里：此刻 socket 已创建、尚未 connect，
-		// 第一个 SYN 出去之前 mark 已经设好，不会被 TPROXY 半路抓走。
-		// 无论成败都返回 nil：拿不到 fd 或 mark 被拒都不该让拨号失败。
+		// 第一个 SYN 出去之前 mark（与可选 SO_BINDTODEVICE）已经设好。
+		var controlErr error
 		if err := rc.Control(func(fd uintptr) {
-			markSocketFD(fd)
+			controlErr = markSocketFD(fd, bindIface, strict)
 		}); err != nil {
 			zlog.Warnf("%s [Mark] ⚠️ Control could not obtain fd for %s: %v", TAG, network, err)
+			if strict {
+				return fmt.Errorf("%w: %v", errStrictOutboundNetworkUnavailable, err)
+			}
+			return nil
 		}
-		return nil
+		return controlErr
 	}
 }
