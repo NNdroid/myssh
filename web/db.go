@@ -200,87 +200,87 @@ func mergeRedactedCredentials(updated *Profile, existing *Profile) {
 }
 
 type Profile struct {
-	TcpBufferKB           int    `json:"tcpBufferKB"`
-	UdpMaxSessions        int    `json:"udpMaxSessions"`
-	UdpIdleTimeoutSec     int    `json:"udpIdleTimeoutSec"`
-	ID                    string `json:"id"`
-	Name                  string `json:"name"`
-	SshAddr               string `json:"sshAddr"`
-	User                  string `json:"user"`
-	Pass                  string `json:"pass"`
-	AuthType              string `json:"authType"`
-	PrivateKey            string `json:"privateKey"`
-	KeyPass               string `json:"keyPass"`
-	TunnelType            string `json:"tunnelType"`
-	TunnelTLSEnabled      bool   `json:"tunnelTLSEnabled"`
-	ProxyAddr             string `json:"proxyAddr"`
-	CustomHost            string `json:"customHost"`
-	ServerName            string `json:"serverName"`
-	CustomPath            string `json:"customPath"`
-	ProxyAuthRequired     bool   `json:"proxyAuthRequired"`
-	ProxyAuthToken        string `json:"proxyAuthToken"`
-	ProxyAuthUser         string `json:"proxyAuthUser"`
-	ProxyAuthPass         string `json:"proxyAuthPass"`
-	HttpPayload           string `json:"httpPayload"`
-	UdpgwVersion          string `json:"udpgwVersion"`
-	UdpgwAddr             string `json:"udpgwAddr"`
-	DisableStatusCheck    bool   `json:"disableStatusCheck"`
-	VerifyFingerprint     bool   `json:"verifyFingerprint"`
-	ServerFingerprint     string `json:"serverFingerprint"`
-	VerifyCertFingerprint bool   `json:"verifyCertFingerprint"`
-	ServerCertFingerprint string `json:"serverCertFingerprint"`
-	Alpn                  string `json:"alpn"`
-	BindInterface         string `json:"bindInterface"`
-	DnsTunnelDomain       string `json:"dnsTunnelDomain"`
-	DnsTunnelServers      string `json:"dnsTunnelServers"`
-	DnsTunnelType         string `json:"dnsTunnelType"`
-	KcpPassword           string `json:"kcpPassword"`
-	KcpCrypt              string `json:"kcpCrypt"`
-	KcpMode               string `json:"kcpMode"`
-	KcpDataShards         int    `json:"kcpDataShards"`
-	KcpParityShards       int    `json:"kcpParityShards"`
-	KcpSndWnd             int    `json:"kcpSndWnd"`
-	KcpRcvWnd             int    `json:"kcpRcvWnd"`
-	KcpMtu                int    `json:"kcpMtu"`
-	KcpNoComp             bool   `json:"kcpNoComp"`
-	KcpSmuxVer            int    `json:"kcpSmuxVer"`
-	KcpKeepAlive          int    `json:"kcpKeepAlive"`
-	UdpCustomPsk          string `json:"udpCustomPsk"`
-	UdpCustomMagic        string `json:"udpCustomMagic"`
-	UdpCustomPublicKey    string `json:"udpCustomPublicKey"`
-	UdpCustomPaths        int    `json:"udpCustomPaths"`
-	UdpCustomSockets      int    `json:"udpCustomSockets"`
-	UdpCustomSendWindow   int    `json:"udpCustomSendWindow"`
-	DnsTunnelPublicKey    string `json:"dnsTunnelPublicKey"`
-	DnsTunnelEDNS0        bool   `json:"dnsTunnelEDNS0"`
-	DnsTunnelPsk          string `json:"dnsTunnelPsk"`
-	DnsTunnelMarker       string `json:"dnsTunnelMarker"`
+	TcpBufferKB                    int    `json:"tcpBufferKB"`
+	UdpMaxSessions                 int    `json:"udpMaxSessions"`
+	UdpIdleTimeoutSec              int    `json:"udpIdleTimeoutSec"`
+	ID                             string `json:"id"`
+	Name                           string `json:"name"`
+	SshAddr                        string `json:"sshAddr"`
+	User                           string `json:"user"`
+	Pass                           string `json:"pass"`
+	AuthType                       string `json:"authType"`
+	PrivateKey                     string `json:"privateKey"`
+	KeyPass                        string `json:"keyPass"`
+	TunnelType                     string `json:"tunnelType"`
+	TunnelTLSEnabled               bool   `json:"tunnelTLSEnabled"`
+	ProxyAddr                      string `json:"proxyAddr"`
+	CustomHost                     string `json:"customHost"`
+	ServerName                     string `json:"serverName"`
+	CustomPath                     string `json:"customPath"`
+	ProxyAuthRequired              bool   `json:"proxyAuthRequired"`
+	ProxyAuthToken                 string `json:"proxyAuthToken"`
+	ProxyAuthUser                  string `json:"proxyAuthUser"`
+	ProxyAuthPass                  string `json:"proxyAuthPass"`
+	HttpPayload                    string `json:"httpPayload"`
+	UdpgwVersion                   string `json:"udpgwVersion"`
+	UdpgwAddr                      string `json:"udpgwAddr"`
+	DisableStatusCheck             bool   `json:"disableStatusCheck"`
+	VerifyFingerprint              bool   `json:"verifyFingerprint"`
+	ServerFingerprint              string `json:"serverFingerprint"`
+	VerifyCertFingerprint          bool   `json:"verifyCertFingerprint"`
+	ServerCertFingerprint          string `json:"serverCertFingerprint"`
+	Alpn                           string `json:"alpn"`
+	BindInterface                  string `json:"bindInterface"`
+	DnsTunnelDomain                string `json:"dnsTunnelDomain"`
+	DnsTunnelServers               string `json:"dnsTunnelServers"`
+	DnsTunnelType                  string `json:"dnsTunnelType"`
+	KcpPassword                    string `json:"kcpPassword"`
+	KcpCrypt                       string `json:"kcpCrypt"`
+	KcpMode                        string `json:"kcpMode"`
+	KcpDataShards                  int    `json:"kcpDataShards"`
+	KcpParityShards                int    `json:"kcpParityShards"`
+	KcpSndWnd                      int    `json:"kcpSndWnd"`
+	KcpRcvWnd                      int    `json:"kcpRcvWnd"`
+	KcpMtu                         int    `json:"kcpMtu"`
+	KcpNoComp                      bool   `json:"kcpNoComp"`
+	KcpSmuxVer                     int    `json:"kcpSmuxVer"`
+	KcpKeepAlive                   int    `json:"kcpKeepAlive"`
+	UdpCustomPsk                   string `json:"udpCustomPsk"`
+	UdpCustomMagic                 string `json:"udpCustomMagic"`
+	UdpCustomPublicKey             string `json:"udpCustomPublicKey"`
+	UdpCustomPaths                 int    `json:"udpCustomPaths"`
+	UdpCustomSockets               int    `json:"udpCustomSockets"`
+	UdpCustomSendWindow            int    `json:"udpCustomSendWindow"`
+	DnsTunnelPublicKey             string `json:"dnsTunnelPublicKey"`
+	DnsTunnelEDNS0                 bool   `json:"dnsTunnelEDNS0"`
+	DnsTunnelPsk                   string `json:"dnsTunnelPsk"`
+	DnsTunnelMarker                string `json:"dnsTunnelMarker"`
 	XhttpChunkSizeKB               int    `json:"xhttpChunkSizeKB"`
 	XhttpStreamMode                string `json:"xhttpStreamMode"`
 	XhttpPadding                   string `json:"xhttpPadding"`
 	XhttpWindowSizeMB              int    `json:"xhttpWindowSizeMB"`
 	XhttpMaxConns                  int    `json:"xhttpMaxConns"`
 	XhttpMaxConcurrentPollRequests int    `json:"xhttpMaxConcurrentPollRequests"`
-	HeartbeatIntervalMs   int    `json:"heartbeatIntervalMs"`
-	IcmpCustomPsk         string `json:"icmpCustomPsk"`
-	IcmpCustomMagic       string `json:"icmpCustomMagic"`
-	IcmpCustomPublicKey   string `json:"icmpCustomPublicKey"`
-	IcmpCustomMtuMode     string `json:"icmpCustomMtuMode"`
-	IcmpCustomMaxPayload  int    `json:"icmpCustomMaxPayload"`
-	IcmpCustomPaceMS      int    `json:"icmpCustomPaceMS"`
-	IcmpCustomIdRange     string `json:"icmpCustomIdRange"`
-	MasqueAlpn            string `json:"masqueAlpn"`
-	PaddingMinBytes       int    `json:"paddingMinBytes"`
-	UdpCustomMaxPkt       int    `json:"udpCustomMaxPkt"`
-	UdpCustomMtuProbe     string `json:"udpCustomMtuProbe"`
-	DnsOverride           bool   `json:"dnsOverride"`
-	RemoteDns             string `json:"remoteDns"`
-	LocalDns              string `json:"localDns"`
-	RoutingOverride       bool   `json:"routingOverride"`
-	GeositeDirect         string `json:"geositeDirect"`
-	GeoipDirect           string `json:"geoipDirect"`
-	TotalTx               int64  `json:"totalTx"`
-	TotalRx               int64  `json:"totalRx"`
+	HeartbeatIntervalMs            int    `json:"heartbeatIntervalMs"`
+	IcmpCustomPsk                  string `json:"icmpCustomPsk"`
+	IcmpCustomMagic                string `json:"icmpCustomMagic"`
+	IcmpCustomPublicKey            string `json:"icmpCustomPublicKey"`
+	IcmpCustomMtuMode              string `json:"icmpCustomMtuMode"`
+	IcmpCustomMaxPayload           int    `json:"icmpCustomMaxPayload"`
+	IcmpCustomPaceMS               int    `json:"icmpCustomPaceMS"`
+	IcmpCustomIdRange              string `json:"icmpCustomIdRange"`
+	MasqueAlpn                     string `json:"masqueAlpn"`
+	PaddingMinBytes                int    `json:"paddingMinBytes"`
+	UdpCustomMaxPkt                int    `json:"udpCustomMaxPkt"`
+	UdpCustomMtuProbe              string `json:"udpCustomMtuProbe"`
+	DnsOverride                    bool   `json:"dnsOverride"`
+	RemoteDns                      string `json:"remoteDns"`
+	LocalDns                       string `json:"localDns"`
+	RoutingOverride                bool   `json:"routingOverride"`
+	GeositeDirect                  string `json:"geositeDirect"`
+	GeoipDirect                    string `json:"geoipDirect"`
+	TotalTx                        int64  `json:"totalTx"`
+	TotalRx                        int64  `json:"totalRx"`
 }
 
 type Settings struct {
@@ -660,49 +660,49 @@ func (p *Profile) buildProxyConfig(s *Settings) *myssh.ProxyConfig {
 		UdpgwVersion:                 udpgwVersion,
 		BindInterface:                p.BindInterface,
 		TcpBufferKB:                  p.TcpBufferKB, UdpMaxSessions: p.UdpMaxSessions, UdpIdleTimeoutSec: p.UdpIdleTimeoutSec,
-		DnsTunnelDomain:      p.DnsTunnelDomain,
-		DnsTunnelServers:     dnsServers,
-		DnsTunnelType:        p.DnsTunnelType,
-		DnsTunnelPublicKey:   p.DnsTunnelPublicKey,
-		DnsTunnelEDNS0:       p.DnsTunnelEDNS0,
-		DnsTunnelPsk:         p.DnsTunnelPsk,
-		DnsTunnelMarker:      p.DnsTunnelMarker,
-		KcpPassword:          p.KcpPassword,
-		KcpCrypt:             p.KcpCrypt,
-		KcpMode:              p.KcpMode,
-		KcpSndWnd:            p.KcpSndWnd,
-		KcpRcvWnd:            p.KcpRcvWnd,
-		KcpMtu:               p.KcpMtu,
-		KcpNoComp:            p.KcpNoComp,
-		KcpSmuxVer:           p.KcpSmuxVer,
-		KcpKeepAlive:         p.KcpKeepAlive,
-		KcpDataShards:        p.KcpDataShards,
-		KcpParityShards:      p.KcpParityShards,
-		UdpCustomPsk:         p.UdpCustomPsk,
-		UdpCustomMagic:       p.UdpCustomMagic,
-		UdpCustomPublicKey:   p.UdpCustomPublicKey,
-		UdpCustomPaths:       p.UdpCustomPaths,
-		UdpCustomSockets:     p.UdpCustomSockets,
-		UdpCustomSendWindow:  p.UdpCustomSendWindow,
+		DnsTunnelDomain:                p.DnsTunnelDomain,
+		DnsTunnelServers:               dnsServers,
+		DnsTunnelType:                  p.DnsTunnelType,
+		DnsTunnelPublicKey:             p.DnsTunnelPublicKey,
+		DnsTunnelEDNS0:                 p.DnsTunnelEDNS0,
+		DnsTunnelPsk:                   p.DnsTunnelPsk,
+		DnsTunnelMarker:                p.DnsTunnelMarker,
+		KcpPassword:                    p.KcpPassword,
+		KcpCrypt:                       p.KcpCrypt,
+		KcpMode:                        p.KcpMode,
+		KcpSndWnd:                      p.KcpSndWnd,
+		KcpRcvWnd:                      p.KcpRcvWnd,
+		KcpMtu:                         p.KcpMtu,
+		KcpNoComp:                      p.KcpNoComp,
+		KcpSmuxVer:                     p.KcpSmuxVer,
+		KcpKeepAlive:                   p.KcpKeepAlive,
+		KcpDataShards:                  p.KcpDataShards,
+		KcpParityShards:                p.KcpParityShards,
+		UdpCustomPsk:                   p.UdpCustomPsk,
+		UdpCustomMagic:                 p.UdpCustomMagic,
+		UdpCustomPublicKey:             p.UdpCustomPublicKey,
+		UdpCustomPaths:                 p.UdpCustomPaths,
+		UdpCustomSockets:               p.UdpCustomSockets,
+		UdpCustomSendWindow:            p.UdpCustomSendWindow,
 		XhttpChunkSizeKB:               p.XhttpChunkSizeKB,
 		XhttpStreamMode:                p.XhttpStreamMode,
 		XhttpPadding:                   p.XhttpPadding,
 		XhttpWindowSizeMB:              p.XhttpWindowSizeMB,
 		XhttpMaxConns:                  p.XhttpMaxConns,
 		XhttpMaxConcurrentPollRequests: p.XhttpMaxConcurrentPollRequests,
-		HeartbeatIntervalMs:  p.HeartbeatIntervalMs,
-		IcmpCustomPsk:        p.IcmpCustomPsk,
-		IcmpCustomMagic:      p.IcmpCustomMagic,
-		IcmpCustomPublicKey:  p.IcmpCustomPublicKey,
-		IcmpCustomMtuMode:    p.IcmpCustomMtuMode,
-		IcmpCustomMaxPayload: p.IcmpCustomMaxPayload,
-		IcmpCustomPaceMS:     p.IcmpCustomPaceMS,
-		IcmpCustomIdRange:    p.IcmpCustomIdRange,
-		TunnelTLSEnabled:     p.TunnelTLSEnabled,
-		MasqueAlpn:           p.MasqueAlpn,
-		PaddingMinBytes:      p.PaddingMinBytes,
-		UdpCustomMaxPkt:      p.UdpCustomMaxPkt,
-		UdpCustomMtuProbe:    p.UdpCustomMtuProbe,
+		HeartbeatIntervalMs:            p.HeartbeatIntervalMs,
+		IcmpCustomPsk:                  p.IcmpCustomPsk,
+		IcmpCustomMagic:                p.IcmpCustomMagic,
+		IcmpCustomPublicKey:            p.IcmpCustomPublicKey,
+		IcmpCustomMtuMode:              p.IcmpCustomMtuMode,
+		IcmpCustomMaxPayload:           p.IcmpCustomMaxPayload,
+		IcmpCustomPaceMS:               p.IcmpCustomPaceMS,
+		IcmpCustomIdRange:              p.IcmpCustomIdRange,
+		TunnelTLSEnabled:               p.TunnelTLSEnabled,
+		MasqueAlpn:                     p.MasqueAlpn,
+		PaddingMinBytes:                p.PaddingMinBytes,
+		UdpCustomMaxPkt:                p.UdpCustomMaxPkt,
+		UdpCustomMtuProbe:              p.UdpCustomMtuProbe,
 	}
 }
 
