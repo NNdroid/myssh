@@ -256,6 +256,8 @@ func startSshTProxy(configJson string) int {
 			mu.Lock()
 			if ctx.Err() != nil {
 				mu.Unlock()
+				clearActiveDialCancel()
+				dialCancel()
 				client.Close()
 				return
 			}
