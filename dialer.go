@@ -29,8 +29,12 @@ type protectedOutboundDialer struct {
 
 func (d *protectedOutboundDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	conn, _, err := dialSocketWithTimeout(ctx, d.cfg, network, address, d.timeout)
-	if err == nil && conn != nil && !strings.HasPrefix(network, "udp") {
-		conn = wrapTransportDiagnostics(conn, "raw", engineGenerationFromContext(ctx))
+	if err == nil && conn != nil {
+		layer := "raw"
+		if strings.HasPrefix(network, "udp") {
+			layer = "udp"
+		}
+		conn = wrapSocketDiagnostics(conn, layer, engineGenerationFromContext(ctx))
 	}
 	return conn, err
 }
@@ -280,7 +284,11 @@ func dialTCP(ctx context.Context, cfg ProxyConfig, target string) (net.Conn, err
 // string is the IP4P-resolved peer address, which the tunnel handler must use
 // instead of re-resolving the original (possibly IP4P-encoded) proxy_addr.
 func dialUDP(ctx context.Context, cfg ProxyConfig, target string) (net.Conn, string, error) {
-	return dialSocket(ctx, cfg, "udp", target)
+	conn, resolved, err := dialSocket(ctx, cfg, "udp", target)
+	if err != nil {
+		return nil, "", err
+	}
+	return wrapSocketDiagnostics(conn, "udp", engineGenerationFromContext(ctx)), resolved, nil
 }
 
 // resolveHostPort resolves a hostname using the protected physical-network
