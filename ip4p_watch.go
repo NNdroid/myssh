@@ -147,7 +147,7 @@ func startIP4PWatchdog(ctx context.Context, cfg ProxyConfig) {
 		host:     host,
 		interval: ip4pWatchInterval,
 		lookup: func(ctx context.Context, host string) ([]net.IP, error) {
-			return net.DefaultResolver.LookupIP(ctx, "ip6", host)
+			return newProtectedResolver(cfg, 5*time.Second).LookupIP(ctx, "ip6", host)
 		},
 		refresh: storeIP6Cache,
 		onChange: func(oldEndpoint, newEndpoint string) {
