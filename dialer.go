@@ -141,7 +141,7 @@ func dialSocket(ctx context.Context, cfg ProxyConfig, network, address string) (
 
 func dialSocketWithTimeout(ctx context.Context, cfg ProxyConfig, network, address string, timeout time.Duration) (net.Conn, string, error) {
 	generation := engineGenerationFromContext(ctx)
-	zlog.Debugf("%s [Socket-Lifecycle] event=socket_create engine_generation=%d network=%s remote_address=%s connect_timestamp=%s", TAG, generation, network, address, time.Now().UTC().Format(time.RFC3339Nano))
+	zlog.Debugf("%s [Socket-Lifecycle] event=socket_create engine_generation=%d network=%s remote_address=%s socket_create_timestamp=%s", TAG, generation, network, address, time.Now().UTC().Format(time.RFC3339Nano))
 
 	dialer := newProtectedDialer(cfg, timeout)
 	if cfg.BindInterface == "" {
