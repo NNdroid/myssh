@@ -124,7 +124,11 @@ func FetchCertInfo(target string, useQUIC bool, serverName string, bindInterface
 
 		// Use the IP4P-resolved address. Re-resolving the original target here
 		// would produce 2001::...:0 and send QUIC Initials into a black hole.
-		udpAddr, err := net.ResolveUDPAddr("udp", resolvedAddr)
+		resolvedPeer, err := resolveHostPort(ctx, newProtectedResolver(probeConfig(bindInterface), 5*time.Second), "udp", resolvedAddr)
+		if err != nil {
+			return nil, err
+		}
+		udpAddr, err := net.ResolveUDPAddr("udp", resolvedPeer)
 		if err != nil {
 			return nil, err
 		}
