@@ -29,6 +29,9 @@ type protectedOutboundDialer struct {
 
 func (d *protectedOutboundDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	conn, _, err := dialSocketWithTimeout(ctx, d.cfg, network, address, d.timeout)
+	if err == nil && conn != nil && !strings.HasPrefix(network, "udp") {
+		conn = wrapTransportDiagnostics(conn, "raw", engineGenerationFromContext(ctx))
+	}
 	return conn, err
 }
 
@@ -90,6 +93,14 @@ func applyOptimiseForTcpConnection(conn net.Conn) {
 }
 
 func applyTCPConfig(conn net.Conn, cfg ProxyConfig) {
+	// Diagnostic wrappers preserve the raw connection for socket-level tuning.
+	for {
+		unwrapper, ok := conn.(interface{ Unwrap() net.Conn })
+		if !ok {
+			break
+		}
+		conn = unwrapper.Unwrap()
+	}
 	// 底层 net.Conn 不一定是 *net.TCPConn
 	if tcpConn, ok := conn.(*net.TCPConn); ok {
 		// 关闭 Nagle 算法
