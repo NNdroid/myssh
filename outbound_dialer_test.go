@@ -74,4 +74,5 @@ func TestStaleGenerationCannotClearNewDialCancel(t *testing.T) {
     if !secondCanceled {
         t.Fatal("current generation cancellation callback was lost")
     }
+    markEngineGenerationStopped(second)
 }
