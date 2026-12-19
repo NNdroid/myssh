@@ -28,13 +28,30 @@ type protectedOutboundDialer struct {
 }
 
 func (d *protectedOutboundDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if strings.HasPrefix(network, "udp") {
+		// OutboundDialer follows net.Dialer semantics: UDP is connected to its
+		// peer. The unconnected PacketConn path remains reserved for QUIC helpers.
+		generation := engineGenerationFromContext(ctx)
+		zlog.Debugf("%s [Socket-Lifecycle] event=socket_create engine_generation=%d network=%s remote_address=%s socket_create_timestamp=%s",
+			TAG, generation, network, address, time.Now().UTC().Format(time.RFC3339Nano))
+		dialer := newProtectedDialer(d.cfg, d.timeout)
+		matchDialerNetwork(dialer, network)
+		resolved, _, err := resolveIP4PDialAddress(ctx, dialer, network, address)
+		if err != nil {
+			return nil, err
+		}
+		conn, err := dialer.DialContext(ctx, network, resolved)
+		if err != nil {
+			return nil, err
+		}
+		fd := socketFD(conn)
+		zlog.Infof("%s [Socket-Lifecycle] event=connected engine_generation=%d socket_id=%d fd=%d network=%s connect_timestamp=%s local_address=%s remote_address=%s",
+			TAG, generation, fd, fd, network, time.Now().UTC().Format(time.RFC3339Nano), conn.LocalAddr(), conn.RemoteAddr())
+		return wrapSocketDiagnostics(conn, "udp", generation), nil
+	}
 	conn, _, err := dialSocketWithTimeout(ctx, d.cfg, network, address, d.timeout)
 	if err == nil && conn != nil {
-		layer := "raw"
-		if strings.HasPrefix(network, "udp") {
-			layer = "udp"
-		}
-		conn = wrapSocketDiagnostics(conn, layer, engineGenerationFromContext(ctx))
+		conn = wrapSocketDiagnostics(conn, "raw", engineGenerationFromContext(ctx))
 	}
 	return conn, err
 }
