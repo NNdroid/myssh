@@ -16,6 +16,7 @@ type transportDiagnosticConn struct {
 	net.Conn
 	layer        string
 	generation   uint64
+	fd           int64
 	terminalOnce sync.Once
 	closeOnce    sync.Once
 }
@@ -28,8 +29,8 @@ func (c *transportDiagnosticConn) log(event, timestampField, reason string, err 
 	if c.Conn != nil && c.Conn.RemoteAddr() != nil {
 		remote = c.Conn.RemoteAddr().String()
 	}
-	zlog.Warnf("%s [Socket-Lifecycle] event=%s engine_generation=%d transport_layer=%s %s=%s close_reason=%s local_address=%s remote_address=%s error=%v",
-		TAG, event, c.generation, c.layer, timestampField, time.Now().UTC().Format(time.RFC3339Nano), reason, local, remote, err)
+	zlog.Warnf("%s [Socket-Lifecycle] event=%s engine_generation=%d socket_id=%d fd=%d transport_layer=%s %s=%s close_reason=%s local_address=%s remote_address=%s error=%v",
+		TAG, event, c.generation, c.fd, c.fd, c.layer, timestampField, time.Now().UTC().Format(time.RFC3339Nano), reason, local, remote, err)
 }
 
 func (c *transportDiagnosticConn) Read(p []byte) (int, error) {
@@ -68,7 +69,7 @@ func wrapTransportDiagnostics(conn net.Conn, tunnelType string, generation uint6
 	case "xhttp":
 		layer = "xhttptunnel_stream"
 	}
-	return &transportDiagnosticConn{Conn: conn, layer: layer, generation: generation}
+	return &transportDiagnosticConn{Conn: conn, layer: layer, generation: generation, fd: socketFD(conn)}
 }
 
 func classifySSHDisconnect(err error, engineCtx context.Context, generation uint64) string {
