@@ -246,6 +246,40 @@ func dialUDP(ctx context.Context, cfg ProxyConfig, target string) (net.Conn, str
 	return dialSocket(ctx, cfg, "udp", target)
 }
 
+// resolveHostPort resolves a hostname using the protected physical-network
+// resolver and returns a numeric endpoint for APIs such as quic-go that resolve
+// internally through the process default resolver.
+func resolveHostPort(ctx context.Context, resolver *net.Resolver, network, address string) (string, error) {
+    host, port, err := net.SplitHostPort(address)
+    if err != nil {
+        return "", err
+    }
+    if net.ParseIP(host) != nil {
+        return address, nil
+    }
+    if resolver == nil {
+        return "", fmt.Errorf("protected resolver is required for hostname %q", host)
+    }
+    ips, err := resolver.LookupIPAddr(ctx, host)
+    if err != nil {
+        return "", fmt.Errorf("resolve %s via protected resolver: %w", host, err)
+    }
+    wantIPv4 := strings.HasSuffix(network, "4")
+    wantIPv6 := strings.HasSuffix(network, "6")
+    for _, candidate := range ips {
+        isIPv4 := candidate.IP.To4() != nil
+        if (wantIPv4 && !isIPv4) || (wantIPv6 && isIPv4) {
+            continue
+        }
+        ip := candidate.IP.String()
+        if candidate.Zone != "" {
+            ip += "%" + candidate.Zone
+        }
+        return net.JoinHostPort(ip, port), nil
+    }
+    return "", fmt.Errorf("no address matching network %q for %s", network, host)
+}
+
 // resolveIP4PTarget expands an IP4P literal or an IP4P AAAA record into the
 // real IPv4:port. SDK tunnels own their dialers and therefore never pass through
 // dialSocket; they call this helper to get the same IP4P behavior.
