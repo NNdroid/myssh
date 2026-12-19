@@ -49,7 +49,7 @@ func setPhysicalDNSRequired(required bool) {
 	physicalDNSRequired.Store(required)
 }
 
-func physicalDNSAddress(fallback string) (string, error) {
+func physicalDNSAddress(fallback, network string) (string, error) {
 	snapshot := physicalDNSServers.Load()
 	if snapshot == nil || len(snapshot.servers) == 0 {
 		if physicalDNSRequired.Load() {
@@ -57,7 +57,27 @@ func physicalDNSAddress(fallback string) (string, error) {
 		}
 		return fallback, nil
 	}
-	index := physicalDNSRoundRobin.Add(1) - 1
-	server := snapshot.servers[index%uint64(len(snapshot.servers))]
-	return net.JoinHostPort(server, "53"), nil
+
+	start := physicalDNSRoundRobin.Add(1) - 1
+	wantIPv4 := strings.HasSuffix(network, "4")
+	wantIPv6 := strings.HasSuffix(network, "6")
+	for offset := uint64(0); offset < uint64(len(snapshot.servers)); offset++ {
+		server := snapshot.servers[(start+offset)%uint64(len(snapshot.servers))]
+		ipText := server
+		if zone := strings.LastIndex(ipText, "%"); zone >= 0 {
+			ipText = ipText[:zone]
+		}
+		ip := net.ParseIP(strings.Trim(ipText, "[]"))
+		if ip == nil {
+			continue
+		}
+		if (wantIPv4 && ip.To4() == nil) || (wantIPv6 && ip.To4() != nil) {
+			continue
+		}
+		return net.JoinHostPort(server, "53"), nil
+	}
+	if physicalDNSRequired.Load() {
+		return "", fmt.Errorf("no physical DNS server matches network %q", network)
+	}
+	return fallback, nil
 }
