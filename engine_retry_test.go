@@ -62,13 +62,15 @@ func TestNotifyNetworkChangedCancelsInFlightDial(t *testing.T) {
 	drainNetworkNotify()
 	networkResetPending.Store(false)
 	t.Cleanup(func() {
-		clearActiveDialCancel()
+		clearActiveDialCancel(generation)
+		markEngineGenerationStopped(generation)
 		drainNetworkNotify()
 		networkResetPending.Store(false)
 	})
 
+	generation, _ := beginEngineGeneration()
 	dialCtx, dialCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	setActiveDialCancel(dialCancel)
+	setActiveDialCancel(generation, dialCancel)
 
 	notifyNetworkChanged()
 
