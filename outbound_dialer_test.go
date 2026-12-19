@@ -98,3 +98,27 @@ func TestUDPSocketDiagnosticsPreservePacketConn(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 }
+
+func TestNewOutboundDialerReturnsConnectedUDPSocket(t *testing.T) {
+	server, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+
+	dialer := NewOutboundDialer(ProxyConfig{}, time.Second)
+	conn, err := dialer.DialContext(context.Background(), "udp", server.LocalAddr().String())
+	if err != nil {
+		t.Fatalf("DialContext: %v", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.Write([]byte("dns-query")); err != nil {
+		t.Fatalf("connected UDP Write: %v", err)
+	}
+	_ = server.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 32)
+	if _, _, err := server.ReadFrom(buf); err != nil {
+		t.Fatalf("server ReadFrom: %v", err)
+	}
+}
