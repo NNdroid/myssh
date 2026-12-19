@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -124,6 +125,26 @@ func applyTCPConfig(conn net.Conn, cfg ProxyConfig) {
 	}
 }
 
+func socketFD(conn net.Conn) int64 {
+	provider, ok := conn.(interface {
+		SyscallConn() (syscall.RawConn, error)
+	})
+	if !ok {
+		return -1
+	}
+	raw, err := provider.SyscallConn()
+	if err != nil {
+		return -1
+	}
+	fd := int64(-1)
+	if err := raw.Control(func(value uintptr) {
+		fd = int64(value)
+	}); err != nil {
+		return -1
+	}
+	return fd
+}
+
 // dialSocket is the unified entry point for creating all underlying sockets.
 // It handles timeouts, interface binding and IP4P resolution. The second return
 // value is the effective address: for an IP4P target it is the decoded
@@ -191,7 +212,8 @@ func dialSocketWithTimeout(ctx context.Context, cfg ProxyConfig, network, addres
 			zlog.Errorf("%s [Socket] ❌ Underlying UDP socket creation failed: %v", TAG, err)
 			return nil, "", err
 		}
-		zlog.Infof("%s [Socket] ✅ Unconnected UDP socket ready for peer %s", TAG, address)
+		fd := socketFD(conn)
+		zlog.Infof("%s [Socket-Lifecycle] event=socket_ready engine_generation=%d socket_id=%d fd=%d network=%s socket_ready_timestamp=%s local_address=%s remote_address=%s", TAG, generation, fd, fd, strings.ToUpper(network), time.Now().UTC().Format(time.RFC3339Nano), conn.LocalAddr(), address)
 		return conn, address, nil
 	}
 
@@ -201,7 +223,8 @@ func dialSocketWithTimeout(ctx context.Context, cfg ProxyConfig, network, addres
 		zlog.Errorf("%s [Socket] ❌ Underlying %s connection failed: %v", TAG, strings.ToUpper(network), err)
 		return nil, "", err
 	}
-	zlog.Infof("%s [Socket-Lifecycle] event=connected engine_generation=%d network=%s connect_timestamp=%s local_address=%s remote_address=%s", TAG, generation, strings.ToUpper(network), time.Now().UTC().Format(time.RFC3339Nano), conn.LocalAddr(), conn.RemoteAddr())
+	fd := socketFD(conn)
+	zlog.Infof("%s [Socket-Lifecycle] event=connected engine_generation=%d socket_id=%d fd=%d network=%s connect_timestamp=%s local_address=%s remote_address=%s", TAG, generation, fd, fd, strings.ToUpper(network), time.Now().UTC().Format(time.RFC3339Nano), conn.LocalAddr(), conn.RemoteAddr())
 
 	return conn, address, nil
 }
@@ -300,6 +323,7 @@ type ctxCloseConn struct {
 	closeCh    chan struct{}
 	once       sync.Once
 	generation uint64
+	fd         int64
 	closeErr   error
 }
 
@@ -313,8 +337,8 @@ func (c *ctxCloseConn) closeWithReason(reason string) error {
 		if c.Conn.RemoteAddr() != nil {
 			remote = c.Conn.RemoteAddr().String()
 		}
-		zlog.Warnf("%s [Socket-Lifecycle] event=socket_closed engine_generation=%d socket_id=%p close_timestamp=%s close_reason=%s local_address=%s remote_address=%s",
-			TAG, c.generation, c.Conn, time.Now().UTC().Format(time.RFC3339Nano), reason, local, remote)
+		zlog.Warnf("%s [Socket-Lifecycle] event=socket_closed engine_generation=%d socket_id=%d fd=%d close_timestamp=%s close_reason=%s local_address=%s remote_address=%s",
+			TAG, c.generation, c.fd, c.fd, time.Now().UTC().Format(time.RFC3339Nano), reason, local, remote)
 		c.closeErr = c.Conn.Close()
 	})
 	return c.closeErr
@@ -352,6 +376,7 @@ func watchEngineCtx(ctx context.Context, conn net.Conn) net.Conn {
 		Conn:       conn,
 		closeCh:    make(chan struct{}),
 		generation: engineGenerationFromContext(ctx),
+		fd:         socketFD(conn),
 	}
 	go func() {
 		select {
