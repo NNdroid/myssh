@@ -283,11 +283,8 @@ func startSshTProxy(configJson string) int {
 				maintainKeepAlive(connectionCtx, client)
 			}()
 
-			err = client.Wait()
+			err = waitForSSHSession(client.Wait, dialCancel)
 			connectionCancel()
-			// The dial context owns the underlying non-shared tunnel socket. Release
-			// it only after the SSH session has ended, not immediately after DialNode.
-			dialCancel()
 			if ctx.Err() != nil {
 				return
 			}
@@ -349,6 +346,15 @@ func shutdownFailedEngine(cancel context.CancelFunc, lds *LocalDnsServer, srv *s
 	if srv != nil {
 		stopSocksServer(srv)
 	}
+}
+
+// waitForSSHSession keeps the dial context (and therefore the non-shared tunnel
+// transport wrapped by watchEngineCtx) alive until the SSH session has ended.
+// Dial cancellation is still immediate on failed/aborted attempts; successful
+// sessions release it only after Client.Wait returns.
+func waitForSSHSession(wait func() error, cancelDial context.CancelFunc) error {
+	defer cancelDial()
+	return wait()
 }
 
 // stopSshTProxy 停止一切，执行 cleanup：关闭 SSH、DNS 与 SOCKS5 服务。
