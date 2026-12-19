@@ -53,6 +53,8 @@ func (c *transportDiagnosticConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
+func (c *transportDiagnosticConn) Unwrap() net.Conn { return c.Conn }
+
 func (c *transportDiagnosticConn) Close() error {
 	c.closeOnce.Do(func() { c.log("close", "close_timestamp", "explicit_close", nil) })
 	return c.Conn.Close()
