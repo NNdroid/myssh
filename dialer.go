@@ -284,9 +284,8 @@ func resolveHostPort(ctx context.Context, resolver *net.Resolver, network, addre
 // real IPv4:port. SDK tunnels own their dialers and therefore never pass through
 // dialSocket; they call this helper to get the same IP4P behavior.
 //
-// cfg.BindInterface 按 dialSocket 预拨号解析的同一规则生效：bindDevice 挂的是
-// socket 级 Control（对 Resolver 本身无效），这里保持与其一致——解析仍走系统
-// 解析器，真正受接口绑定的拨号发生在各自的 protected dialer 里。
+// DNS lookups use the same protected physical-network resolver as the subsequent
+// socket dial, so IP4P discovery cannot escape through the VPN process default route.
 func resolveIP4PTarget(ctx context.Context, cfg ProxyConfig, network, address string) (string, error) {
 	dialer := newProtectedDialer(cfg, 5*time.Second)
 	resolved, _, err := resolveIP4PDialAddress(ctx, dialer, network, address)
@@ -606,7 +605,7 @@ var (
 
 // lookupIP6Cached 是 resolver.LookupIP(ctx, "ip6", host) 的缓存版。
 // 只缓存成功结果：查询失败保持"逐次重试、失败不阻塞正常拨号"的语义；
-// 缓存按主机名全局共享（当前所有调用方均使用系统解析器，无按 dialer 区分的需求）。
+// 缓存按主机名共享；物理网络切换时由 notifyNetworkChanged 清空，避免跨网络复用旧结果。
 func lookupIP6Cached(ctx context.Context, resolver *net.Resolver, host string) ([]net.IP, error) {
 	now := time.Now()
 	ip4pAAAACacheMu.RLock()
