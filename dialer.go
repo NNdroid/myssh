@@ -14,26 +14,61 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// OutboundDialer is the single policy boundary for every direct outbound socket.
+// Implementations must create an unconnected socket, apply platform protection /
+// physical-network binding in Control, and only then connect or send packets.
+type OutboundDialer interface {
+	DialContext(ctx context.Context, network, address string) (net.Conn, error)
+}
+
+type protectedOutboundDialer struct {
+	cfg     ProxyConfig
+	timeout time.Duration
+}
+
+func (d *protectedOutboundDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, _, err := dialSocket(ctx, d.cfg, network, address)
+	return conn, err
+}
+
+// NewOutboundDialer constructs the shared platform-aware outbound dialer.
+// Callers should inject this interface instead of creating independent
+// net.Dialer / http.Transport dial paths.
+func NewOutboundDialer(cfg ProxyConfig, timeout time.Duration) OutboundDialer {
+	return &protectedOutboundDialer{cfg: cfg, timeout: timeout}
+}
+
+func newProtectedResolver(cfg ProxyConfig, timeout time.Duration) *net.Resolver {
+	base := &net.Dialer{Timeout: timeout}
+	if cfg.BindInterface != "" {
+		bindDevice(base, cfg.BindInterface)
+	}
+	base = wrapSocketMarkForInterface(wrapAndroidProtect(base), cfg.BindInterface)
+	return &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			// The resolver's server address is supplied by the OS and is normally
+			// numeric. This raw dial path deliberately does not install this resolver
+			// again, avoiding recursive DNS resolution.
+			matchDialerNetwork(base, network)
+			return base.DialContext(ctx, network, address)
+		},
+	}
+}
+
 func newProtectedDialer(cfg ProxyConfig, timeout time.Duration) *net.Dialer {
-	dialer := &net.Dialer{Timeout: timeout}
+	dialer := &net.Dialer{Timeout: timeout, Resolver: newProtectedResolver(cfg, timeout)}
 	if cfg.BindInterface != "" {
 		zlog.Debugf("%s [Dialer] bind interface: %s", TAG, cfg.BindInterface)
 		bindDevice(dialer, cfg.BindInterface)
 	}
-	// Control 链必须与 dialSocket 对齐：protect 解决 VPN 模式回环，mark 解决
-	// tproxy 模式回环（protect 在内、mark 在外）。此前漏掉 mark：tproxy 部署
-	// 下，凡走本路径的出站 socket——SOCKS5 直连 UDP NAT（socks5.go）、
-	// unified_outbound 直连、DNS 直连上游、IPv6 出口探测、dns_custom/sdk 隧道的
-	// 底层连接——都会被 TPROXY 抓回本地 socks5，再次分类为 direct 后再拨，
-	// 无限回环。mark 未启用（VPN 模式 / 非 tproxy）时 markSocketFD 是快速
-	// 空操作，无副作用；其它平台 wrapSocketMark 为恒等实现。
+	// protect is applied before mark; both execute in Control after fd creation
+	// and before connect. Android's protector binds the fd to the selected Network.
 	return wrapSocketMarkForInterface(wrapAndroidProtect(dialer), cfg.BindInterface)
 }
 
 func dialProtected(ctx context.Context, cfg ProxyConfig, network, address string, timeout time.Duration) (net.Conn, error) {
-	dialer := newProtectedDialer(cfg, timeout)
-	matchDialerNetwork(dialer, network)
-	return dialer.DialContext(ctx, network, address)
+	return NewOutboundDialer(cfg, timeout).DialContext(ctx, network, address)
 }
 
 // Desktop interface binding selects a local TCP address; UDP dials need the
@@ -103,14 +138,9 @@ func applyTCPConfig(conn net.Conn, cfg ProxyConfig) {
 func dialSocket(ctx context.Context, cfg ProxyConfig, network, address string) (net.Conn, string, error) {
 	zlog.Debugf("%s [Dialer] 🎬 Starting dial (network=%s, address=%s)", TAG, network, address)
 
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-
-	// Apply interface binding if specified in the config.
-	if cfg.BindInterface != "" {
-		zlog.Debugf("%s [Dialer] 🌐 Attempting to bind to specified network interface: %s", TAG, cfg.BindInterface)
-		bindDevice(dialer, cfg.BindInterface)
-	} else {
-		zlog.Debugf("%s [Dialer] 🌐 No bind interface specified, using default routing", TAG)
+	dialer := newProtectedDialer(cfg, 10*time.Second)
+	if cfg.BindInterface == "" {
+		zlog.Debugf("%s [Dialer] 🌐 No explicit interface requested; Android physical Network binding remains mandatory in VPN mode", TAG)
 	}
 
 	//
@@ -146,16 +176,12 @@ func dialSocket(ctx context.Context, cfg ProxyConfig, network, address string) (
 		address = resolvedAddress
 	}
 
-	// Apply Android VpnService Protect.
-	safeDialer := wrapAndroidProtect(dialer)
-	// Apply SO_MARK for tproxy bypass（Android 有效，其它平台为空实现）。
-	// 与 protect 并联：protect 解决 VPN 模式的回环，mark 解决 tproxy 模式的回环。
-	// 两者都要在 DialContext 之前挂上 —— Control 回调在 socket 创建后、connect 前触发。
-	markDialer := wrapSocketMarkForInterface(safeDialer, cfg.BindInterface)
-	matchDialerNetwork(markDialer, network)
+	// The shared protected dialer owns the complete socket Control chain.
+	// Control executes after fd creation and before connect / first UDP packet.
+	matchDialerNetwork(dialer, network)
 
 	if strings.HasPrefix(network, "udp") {
-		conn, err := listenPacketUDP(ctx, markDialer, network)
+		conn, err := listenPacketUDP(ctx, dialer, network)
 		if err != nil {
 			zlog.Errorf("%s [Socket] ❌ Underlying UDP socket creation failed: %v", TAG, err)
 			return nil, "", err
@@ -165,7 +191,7 @@ func dialSocket(ctx context.Context, cfg ProxyConfig, network, address string) (
 	}
 
 	zlog.Debugf("%s [Dialer] 📞 Executing DialContext...", TAG)
-	conn, err := markDialer.DialContext(ctx, network, address)
+	conn, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
 		zlog.Errorf("%s [Socket] ❌ Underlying %s connection failed: %v", TAG, strings.ToUpper(network), err)
 		return nil, "", err
@@ -223,8 +249,7 @@ func dialUDP(ctx context.Context, cfg ProxyConfig, target string) (net.Conn, str
 // socket 级 Control（对 Resolver 本身无效），这里保持与其一致——解析仍走系统
 // 解析器，真正受接口绑定的拨号发生在各自的 protected dialer 里。
 func resolveIP4PTarget(ctx context.Context, cfg ProxyConfig, network, address string) (string, error) {
-	dialer := &net.Dialer{}
-	bindDevice(dialer, cfg.BindInterface)
+	dialer := newProtectedDialer(cfg, 5*time.Second)
 	resolved, _, err := resolveIP4PDialAddress(ctx, dialer, network, address)
 	return resolved, err
 }
