@@ -63,7 +63,8 @@ func TestShutdownFailedEngineUnblocksSocksServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	generation, generationCtx := beginEngineGeneration()
+	ctx, cancel := context.WithCancel(generationCtx)
 	if err := prepareSocksServer(ctx, srv); err != nil {
 		cancel()
 		t.Fatal(err)
@@ -74,7 +75,7 @@ func TestShutdownFailedEngineUnblocksSocksServer(t *testing.T) {
 		_ = serveSocks(ctx, srv, terminalFailureTestHandler{})
 		close(done)
 	}()
-	shutdownFailedEngine(cancel, nil, srv)
+	shutdownFailedEngine(generation, cancel, nil, srv)
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):

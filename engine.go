@@ -98,14 +98,15 @@ func startSshTProxy(configJson string) int {
 		emitState(StateError, err.Error())
 		return -1
 	}
+	generation, generationCtx := beginEngineGeneration()
 	mu.Lock()
-	ctx, cancel = context.WithCancel(context.Background())
+	ctx, cancel = context.WithCancel(generationCtx)
 	engineCancel = cancel
 	engineCtxHolder.Store(&ctx)
 	mu.Unlock()
 
 	emitState(StateStarting, "")
-	zlog.Infof("%s [Core] ==================== Starting proxy engine (AutoSSH mode) ====================", TAG)
+	zlog.Infof("%s [Core] ==================== Starting proxy engine (AutoSSH mode) generation=%d ====================", TAG, generation)
 
 	// 创建 DNS 服务实例
 	lds := NewLocalDnsServer(cfg.UdpgwAddr, cfg.UdpgwVersion)
@@ -192,18 +193,20 @@ func startSshTProxy(configJson string) int {
 			emitState(StateConnecting, cfg.SshAddr)
 			emitNodeEvent(cfg.SshAddr, NodeEventConnecting, "")
 			dialCtx, dialCancel := context.WithCancel(ctx)
-			setActiveDialCancel(dialCancel)
+			setActiveDialCancel(generation, dialCancel)
 			client, _, err := DialNode(dialCtx, cfg, false)
-			clearActiveDialCancel()
 			dialAbortedByNetwork := dialCtx.Err() != nil
-			dialCancel()
 			if ctx.Err() != nil {
+				clearActiveDialCancel(generation)
+				dialCancel()
 				if client != nil {
 					client.Close()
 				}
 				return
 			}
 			if dialAbortedByNetwork && networkResetPending.Swap(false) {
+				clearActiveDialCancel(generation)
+				dialCancel()
 				if client != nil {
 					client.Close()
 				}
@@ -213,6 +216,8 @@ func startSshTProxy(configJson string) int {
 				continue
 			}
 			if err != nil {
+				clearActiveDialCancel(generation)
+				dialCancel()
 				zlog.Errorf("%s [AutoSSH] ❌ Connection failed: %v", TAG, err)
 				emitState(StateReconnecting, err.Error())
 				emitNodeEvent(cfg.SshAddr, NodeEventFailed, err.Error())
@@ -233,7 +238,7 @@ func startSshTProxy(configJson string) int {
 					// wgWait waits for every tracked task, not just AutoSSH. Close
 					// DNS + SOCKS listeners as well or it can block forever after
 					// the reconnect owner has already exited.
-					shutdownFailedEngine(cancel, lds, srv)
+					shutdownFailedEngine(generation, cancel, lds, srv)
 					return
 				}
 				retryAttempt++
@@ -252,11 +257,18 @@ func startSshTProxy(configJson string) int {
 			mu.Lock()
 			if ctx.Err() != nil {
 				mu.Unlock()
+				clearActiveDialCancel(generation)
+				dialCancel()
 				client.Close()
 				return
 			}
 			sshClient = client
 			mu.Unlock()
+			// The tunnel's base connection is wrapped by watchEngineCtx using dialCtx.
+			// Keep that context alive for the entire SSH session: cancelling it here
+			// would close a successfully established XHTTP/stream transport and make
+			// client.Wait() report EOF immediately after the handshake.
+			clearActiveDialCancel(generation)
 			retryAttempt = 0
 			startIPv6EgressProbe(client)
 			zlog.Infof("%s [AutoSSH] ✅ SSH tunnel established successfully, global traffic taken over!", TAG)
@@ -272,12 +284,13 @@ func startSshTProxy(configJson string) int {
 				maintainKeepAlive(connectionCtx, client)
 			}()
 
-			err = client.Wait()
+			err = waitForSSHSession(client.Wait, dialCancel)
 			connectionCancel()
 			if ctx.Err() != nil {
 				return
 			}
-			zlog.Warnf("%s [AutoSSH] ⚠️ Tunnel disconnected (%v), preparing to reconnect automatically...", TAG, err)
+			disconnectLayer := classifySSHDisconnect(err, ctx, generation)
+			zlog.Warnf("%s [AutoSSH] ⚠️ Tunnel disconnected (%v), disconnect_layer=%s engine_generation=%d preparing to reconnect automatically...", TAG, err, disconnectLayer, generation)
 			reason := "SSH connection closed"
 			if err != nil {
 				reason = err.Error()
@@ -325,7 +338,8 @@ func startSshTProxy(configJson string) int {
 // shutdownFailedEngine terminates every long-lived task after a terminal
 // connection failure. It deliberately does not wait for engineDone: it is
 // called from the AutoSSH goroutine itself.
-func shutdownFailedEngine(cancel context.CancelFunc, lds *LocalDnsServer, srv *socks5.Server) {
+func shutdownFailedEngine(generation uint64, cancel context.CancelFunc, lds *LocalDnsServer, srv *socks5.Server) {
+	markEngineGenerationStopped(generation)
 	if cancel != nil {
 		cancel()
 	}
@@ -335,6 +349,15 @@ func shutdownFailedEngine(cancel context.CancelFunc, lds *LocalDnsServer, srv *s
 	if srv != nil {
 		stopSocksServer(srv)
 	}
+}
+
+// waitForSSHSession keeps the dial context (and therefore the non-shared tunnel
+// transport wrapped by watchEngineCtx) alive until the SSH session has ended.
+// Dial cancellation is still immediate on failed/aborted attempts; successful
+// sessions release it only after Client.Wait returns.
+func waitForSSHSession(wait func() error, cancelDial context.CancelFunc) error {
+	defer cancelDial()
+	return wait()
 }
 
 // stopSshTProxy 停止一切，执行 cleanup：关闭 SSH、DNS 与 SOCKS5 服务。
@@ -359,15 +382,21 @@ var (
 	activeDialCancel    context.CancelFunc
 )
 
-func setActiveDialCancel(cancel context.CancelFunc) {
+var activeDialGeneration uint64
+
+func setActiveDialCancel(generation uint64, cancel context.CancelFunc) {
 	activeDialMu.Lock()
+	activeDialGeneration = generation
 	activeDialCancel = cancel
 	activeDialMu.Unlock()
 }
 
-func clearActiveDialCancel() {
+func clearActiveDialCancel(generation uint64) {
 	activeDialMu.Lock()
-	activeDialCancel = nil
+	if activeDialGeneration == generation {
+		activeDialGeneration = 0
+		activeDialCancel = nil
+	}
 	activeDialMu.Unlock()
 }
 
@@ -375,6 +404,7 @@ func cancelActiveDial() {
 	activeDialMu.Lock()
 	cancel := activeDialCancel
 	activeDialCancel = nil
+	activeDialGeneration = 0
 	activeDialMu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -427,6 +457,12 @@ func dropCurrentSSHSession(reason string) {
 }
 
 func stopEngine() {
+	state := currentEngineState.Load()
+	if state != nil && state.Running {
+		if markEngineGenerationStopped(state.Generation) {
+			zlog.Infof("%s [Core] Engine generation stopped: engine_generation=%d", TAG, state.Generation)
+		}
+	}
 	// 持锁只做「取快照 + 置空」，把 DNS Stop / SOCKS Shutdown / 遍历关闭
 	// 连接等 I/O 全部移到锁外。旧实现全程持 mu：期间所有新建 TCP 连接都
 	// 会阻塞在 TCPHandle 的 mu.Lock() 上，而关闭操作本身可能阻塞。

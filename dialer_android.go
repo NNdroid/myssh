@@ -26,6 +26,7 @@ var (
 // VPN mode enables this before starting the engine; TProxy/direct modes leave it off.
 func SetProtectorRequired(required bool) {
 	protectorRequired.Store(required)
+	setPhysicalDNSRequired(required)
 }
 
 // RegisterProtector 注册宿主实现的 Protector
@@ -85,7 +86,7 @@ func androidProtectControl() func(network, address string, c syscall.RawConn) er
 		var protectErr error
 
 		err := c.Control(func(fd uintptr) {
-			zlog.Debugf("[Protect-%d] 🎯 Successfully obtained Socket FD: %d", reqID, fd)
+			zlog.Debugf("[Protect-%d] 🎯 Socket created: socket_id=%d fd=%d network=%s remote_address=%s", reqID, fd, fd, network, address)
 
 			protector := getProtector()
 			required := protectorRequired.Load()
@@ -98,7 +99,7 @@ func androidProtectControl() func(network, address string, c syscall.RawConn) er
 					zlog.Errorf("[Protect-%d] ❌ Failed: ProtectSocket(fd=%d) returned false (network=%s address=%s required=%t)", reqID, fd, network, address, required)
 					protectErr = fmt.Errorf("%w: fd=%d network=%s address=%s", errSocketProtectionFailed, fd, network, address)
 				} else if required {
-					zlog.Infof("[Protect-%d] ✅ Protected outbound socket: fd=%d network=%s address=%s", reqID, fd, network, address)
+					zlog.Infof("[Protect-%d] ✅ Protected outbound socket: socket_id=%d fd=%d protect_result=true network=%s remote_address=%s protect_timestamp=%s", reqID, fd, fd, network, address, time.Now().UTC().Format(time.RFC3339Nano))
 				} else {
 					zlog.Debugf("[Protect-%d] ✅ Success: ProtectSocket(fd=%d) protected", reqID, fd)
 				}

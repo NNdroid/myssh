@@ -49,6 +49,8 @@ func ownSDKConn(conn net.Conn, closeFn func() error) net.Conn {
 	return &sdkOwnedConn{Conn: conn, closeFn: closeFn}
 }
 
+func (c *sdkOwnedConn) SocketFD() int64 { return socketFD(c.Conn) }
+
 func (c *sdkOwnedConn) Close() error {
 	connErr := c.Conn.Close()
 	var ownerErr error
@@ -100,7 +102,7 @@ func sdkTCPDialer(cfg ProxyConfig) func(context.Context, string, string) (net.Co
 		if err != nil {
 			return nil, err
 		}
-		conn, err := newProtectedDialer(cfg, 10*time.Second).DialContext(ctx, network, target)
+		conn, err := NewOutboundDialer(cfg, 10*time.Second).DialContext(ctx, network, target)
 		if err != nil {
 			zlog.Errorf("[SDK-Dial] TCP connect failed: tunnel=%s network=%s requested=%s target=%s stage=tcp_connect err=%v",
 				cfg.TunnelType, network, address, target, err)
@@ -123,7 +125,11 @@ func sdkQUICDialer(cfg ProxyConfig) func(context.Context, string, *tls.Config, *
 		if err != nil {
 			return nil, err
 		}
-		remote, err := net.ResolveUDPAddr("udp", target)
+		resolvedPeer, err := resolveHostPort(ctx, newProtectedResolver(cfg, 5*time.Second), "udp", target)
+		if err != nil {
+			return nil, err
+		}
+		remote, err := net.ResolveUDPAddr("udp", resolvedPeer)
 		if err != nil {
 			return nil, err
 		}

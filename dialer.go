@@ -9,31 +9,94 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 )
 
+// OutboundDialer is the single policy boundary for every direct outbound socket.
+// Implementations must create an unconnected socket, apply platform protection /
+// physical-network binding in Control, and only then connect or send packets.
+type OutboundDialer interface {
+	DialContext(ctx context.Context, network, address string) (net.Conn, error)
+}
+
+type protectedOutboundDialer struct {
+	cfg     ProxyConfig
+	timeout time.Duration
+}
+
+func (d *protectedOutboundDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if strings.HasPrefix(network, "udp") {
+		// OutboundDialer follows net.Dialer semantics: UDP is connected to its
+		// peer. The unconnected PacketConn path remains reserved for QUIC helpers.
+		generation := engineGenerationFromContext(ctx)
+		zlog.Debugf("%s [Socket-Lifecycle] event=socket_create engine_generation=%d network=%s remote_address=%s socket_create_timestamp=%s",
+			TAG, generation, network, address, time.Now().UTC().Format(time.RFC3339Nano))
+		dialer := newProtectedDialer(d.cfg, d.timeout)
+		matchDialerNetwork(dialer, network)
+		resolved, _, err := resolveIP4PDialAddress(ctx, dialer, network, address)
+		if err != nil {
+			return nil, err
+		}
+		conn, err := dialer.DialContext(ctx, network, resolved)
+		if err != nil {
+			return nil, err
+		}
+		fd := socketFD(conn)
+		zlog.Infof("%s [Socket-Lifecycle] event=connected engine_generation=%d socket_id=%d fd=%d network=%s connect_timestamp=%s local_address=%s remote_address=%s",
+			TAG, generation, fd, fd, network, time.Now().UTC().Format(time.RFC3339Nano), conn.LocalAddr(), conn.RemoteAddr())
+		return wrapSocketDiagnostics(conn, "udp", generation), nil
+	}
+	conn, _, err := dialSocketWithTimeout(ctx, d.cfg, network, address, d.timeout)
+	if err == nil && conn != nil {
+		conn = wrapSocketDiagnostics(conn, "raw", engineGenerationFromContext(ctx))
+	}
+	return conn, err
+}
+
+// NewOutboundDialer constructs the shared platform-aware outbound dialer.
+// Callers should inject this interface instead of creating independent
+// net.Dialer / http.Transport dial paths.
+func NewOutboundDialer(cfg ProxyConfig, timeout time.Duration) OutboundDialer {
+	return &protectedOutboundDialer{cfg: cfg, timeout: timeout}
+}
+
+func newProtectedResolver(cfg ProxyConfig, timeout time.Duration) *net.Resolver {
+	base := &net.Dialer{Timeout: timeout}
+	if cfg.BindInterface != "" {
+		bindDevice(base, cfg.BindInterface)
+	}
+	base = wrapSocketMarkForInterface(wrapAndroidProtect(base), cfg.BindInterface)
+	return &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			// Never inherit a VPN process-default DNS endpoint. Android supplies
+			// the selected physical Network's DNS servers through SetPhysicalDnsServers.
+			physicalAddress, err := physicalDNSAddress(address, network)
+			if err != nil {
+				return nil, err
+			}
+			matchDialerNetwork(base, network)
+			return base.DialContext(ctx, network, physicalAddress)
+		},
+	}
+}
+
 func newProtectedDialer(cfg ProxyConfig, timeout time.Duration) *net.Dialer {
-	dialer := &net.Dialer{Timeout: timeout}
+	dialer := &net.Dialer{Timeout: timeout, Resolver: newProtectedResolver(cfg, timeout)}
 	if cfg.BindInterface != "" {
 		zlog.Debugf("%s [Dialer] bind interface: %s", TAG, cfg.BindInterface)
 		bindDevice(dialer, cfg.BindInterface)
 	}
-	// Control 链必须与 dialSocket 对齐：protect 解决 VPN 模式回环，mark 解决
-	// tproxy 模式回环（protect 在内、mark 在外）。此前漏掉 mark：tproxy 部署
-	// 下，凡走本路径的出站 socket——SOCKS5 直连 UDP NAT（socks5.go）、
-	// unified_outbound 直连、DNS 直连上游、IPv6 出口探测、dns_custom/sdk 隧道的
-	// 底层连接——都会被 TPROXY 抓回本地 socks5，再次分类为 direct 后再拨，
-	// 无限回环。mark 未启用（VPN 模式 / 非 tproxy）时 markSocketFD 是快速
-	// 空操作，无副作用；其它平台 wrapSocketMark 为恒等实现。
+	// protect is applied before mark; both execute in Control after fd creation
+	// and before connect. Android's protector binds the fd to the selected Network.
 	return wrapSocketMarkForInterface(wrapAndroidProtect(dialer), cfg.BindInterface)
 }
 
 func dialProtected(ctx context.Context, cfg ProxyConfig, network, address string, timeout time.Duration) (net.Conn, error) {
-	dialer := newProtectedDialer(cfg, timeout)
-	matchDialerNetwork(dialer, network)
-	return dialer.DialContext(ctx, network, address)
+	return NewOutboundDialer(cfg, timeout).DialContext(ctx, network, address)
 }
 
 // Desktop interface binding selects a local TCP address; UDP dials need the
@@ -54,6 +117,14 @@ func applyOptimiseForTcpConnection(conn net.Conn) {
 }
 
 func applyTCPConfig(conn net.Conn, cfg ProxyConfig) {
+	// Diagnostic wrappers preserve the raw connection for socket-level tuning.
+	for {
+		unwrapper, ok := conn.(interface{ Unwrap() net.Conn })
+		if !ok {
+			break
+		}
+		conn = unwrapper.Unwrap()
+	}
 	// 底层 net.Conn 不一定是 *net.TCPConn
 	if tcpConn, ok := conn.(*net.TCPConn); ok {
 		// 关闭 Nagle 算法
@@ -89,6 +160,29 @@ func applyTCPConfig(conn net.Conn, cfg ProxyConfig) {
 	}
 }
 
+func socketFD(conn net.Conn) int64 {
+	if provider, ok := conn.(interface{ SocketFD() int64 }); ok {
+		return provider.SocketFD()
+	}
+	provider, ok := conn.(interface {
+		SyscallConn() (syscall.RawConn, error)
+	})
+	if !ok {
+		return -1
+	}
+	raw, err := provider.SyscallConn()
+	if err != nil {
+		return -1
+	}
+	fd := int64(-1)
+	if err := raw.Control(func(value uintptr) {
+		fd = int64(value)
+	}); err != nil {
+		return -1
+	}
+	return fd
+}
+
 // dialSocket is the unified entry point for creating all underlying sockets.
 // It handles timeouts, interface binding and IP4P resolution. The second return
 // value is the effective address: for an IP4P target it is the decoded
@@ -101,16 +195,16 @@ func applyTCPConfig(conn net.Conn, cfg ProxyConfig) {
 // the QUIC certificate probe cannot send a single packet. An unconnected
 // *net.UDPConn still satisfies both net.Conn and net.PacketConn.
 func dialSocket(ctx context.Context, cfg ProxyConfig, network, address string) (net.Conn, string, error) {
-	zlog.Debugf("%s [Dialer] 🎬 Starting dial (network=%s, address=%s)", TAG, network, address)
+	return dialSocketWithTimeout(ctx, cfg, network, address, 10*time.Second)
+}
 
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
+func dialSocketWithTimeout(ctx context.Context, cfg ProxyConfig, network, address string, timeout time.Duration) (net.Conn, string, error) {
+	generation := engineGenerationFromContext(ctx)
+	zlog.Debugf("%s [Socket-Lifecycle] event=socket_create engine_generation=%d network=%s remote_address=%s socket_create_timestamp=%s", TAG, generation, network, address, time.Now().UTC().Format(time.RFC3339Nano))
 
-	// Apply interface binding if specified in the config.
-	if cfg.BindInterface != "" {
-		zlog.Debugf("%s [Dialer] 🌐 Attempting to bind to specified network interface: %s", TAG, cfg.BindInterface)
-		bindDevice(dialer, cfg.BindInterface)
-	} else {
-		zlog.Debugf("%s [Dialer] 🌐 No bind interface specified, using default routing", TAG)
+	dialer := newProtectedDialer(cfg, timeout)
+	if cfg.BindInterface == "" {
+		zlog.Debugf("%s [Dialer] 🌐 No explicit interface requested; Android physical Network binding remains mandatory in VPN mode", TAG)
 	}
 
 	//
@@ -146,31 +240,29 @@ func dialSocket(ctx context.Context, cfg ProxyConfig, network, address string) (
 		address = resolvedAddress
 	}
 
-	// Apply Android VpnService Protect.
-	safeDialer := wrapAndroidProtect(dialer)
-	// Apply SO_MARK for tproxy bypass（Android 有效，其它平台为空实现）。
-	// 与 protect 并联：protect 解决 VPN 模式的回环，mark 解决 tproxy 模式的回环。
-	// 两者都要在 DialContext 之前挂上 —— Control 回调在 socket 创建后、connect 前触发。
-	markDialer := wrapSocketMarkForInterface(safeDialer, cfg.BindInterface)
-	matchDialerNetwork(markDialer, network)
+	// The shared protected dialer owns the complete socket Control chain.
+	// Control executes after fd creation and before connect / first UDP packet.
+	matchDialerNetwork(dialer, network)
 
 	if strings.HasPrefix(network, "udp") {
-		conn, err := listenPacketUDP(ctx, markDialer, network)
+		conn, err := listenPacketUDP(ctx, dialer, network)
 		if err != nil {
 			zlog.Errorf("%s [Socket] ❌ Underlying UDP socket creation failed: %v", TAG, err)
 			return nil, "", err
 		}
-		zlog.Infof("%s [Socket] ✅ Unconnected UDP socket ready for peer %s", TAG, address)
+		fd := socketFD(conn)
+		zlog.Infof("%s [Socket-Lifecycle] event=socket_ready engine_generation=%d socket_id=%d fd=%d network=%s socket_ready_timestamp=%s local_address=%s remote_address=%s", TAG, generation, fd, fd, strings.ToUpper(network), time.Now().UTC().Format(time.RFC3339Nano), conn.LocalAddr(), address)
 		return conn, address, nil
 	}
 
 	zlog.Debugf("%s [Dialer] 📞 Executing DialContext...", TAG)
-	conn, err := markDialer.DialContext(ctx, network, address)
+	conn, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
 		zlog.Errorf("%s [Socket] ❌ Underlying %s connection failed: %v", TAG, strings.ToUpper(network), err)
 		return nil, "", err
 	}
-	zlog.Infof("%s [Socket] ✅ Underlying %s connection established successfully: %s", TAG, strings.ToUpper(network), address)
+	fd := socketFD(conn)
+	zlog.Infof("%s [Socket-Lifecycle] event=connected engine_generation=%d socket_id=%d fd=%d network=%s connect_timestamp=%s local_address=%s remote_address=%s", TAG, generation, fd, fd, strings.ToUpper(network), time.Now().UTC().Format(time.RFC3339Nano), conn.LocalAddr(), conn.RemoteAddr())
 
 	return conn, address, nil
 }
@@ -212,19 +304,55 @@ func dialTCP(ctx context.Context, cfg ProxyConfig, target string) (net.Conn, err
 // string is the IP4P-resolved peer address, which the tunnel handler must use
 // instead of re-resolving the original (possibly IP4P-encoded) proxy_addr.
 func dialUDP(ctx context.Context, cfg ProxyConfig, target string) (net.Conn, string, error) {
-	return dialSocket(ctx, cfg, "udp", target)
+	conn, resolved, err := dialSocket(ctx, cfg, "udp", target)
+	if err != nil {
+		return nil, "", err
+	}
+	return wrapSocketDiagnostics(conn, "udp", engineGenerationFromContext(ctx)), resolved, nil
+}
+
+// resolveHostPort resolves a hostname using the protected physical-network
+// resolver and returns a numeric endpoint for APIs such as quic-go that resolve
+// internally through the process default resolver.
+func resolveHostPort(ctx context.Context, resolver *net.Resolver, network, address string) (string, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return "", err
+	}
+	if net.ParseIP(host) != nil {
+		return address, nil
+	}
+	if resolver == nil {
+		return "", fmt.Errorf("protected resolver is required for hostname %q", host)
+	}
+	ips, err := resolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return "", fmt.Errorf("resolve %s via protected resolver: %w", host, err)
+	}
+	wantIPv4 := strings.HasSuffix(network, "4")
+	wantIPv6 := strings.HasSuffix(network, "6")
+	for _, candidate := range ips {
+		isIPv4 := candidate.IP.To4() != nil
+		if (wantIPv4 && !isIPv4) || (wantIPv6 && isIPv4) {
+			continue
+		}
+		ip := candidate.IP.String()
+		if candidate.Zone != "" {
+			ip += "%" + candidate.Zone
+		}
+		return net.JoinHostPort(ip, port), nil
+	}
+	return "", fmt.Errorf("no address matching network %q for %s", network, host)
 }
 
 // resolveIP4PTarget expands an IP4P literal or an IP4P AAAA record into the
 // real IPv4:port. SDK tunnels own their dialers and therefore never pass through
 // dialSocket; they call this helper to get the same IP4P behavior.
 //
-// cfg.BindInterface 按 dialSocket 预拨号解析的同一规则生效：bindDevice 挂的是
-// socket 级 Control（对 Resolver 本身无效），这里保持与其一致——解析仍走系统
-// 解析器，真正受接口绑定的拨号发生在各自的 protected dialer 里。
+// DNS lookups use the same protected physical-network resolver as the subsequent
+// socket dial, so IP4P discovery cannot escape through the VPN process default route.
 func resolveIP4PTarget(ctx context.Context, cfg ProxyConfig, network, address string) (string, error) {
-	dialer := &net.Dialer{}
-	bindDevice(dialer, cfg.BindInterface)
+	dialer := newProtectedDialer(cfg, 5*time.Second)
 	resolved, _, err := resolveIP4PDialAddress(ctx, dialer, network, address)
 	return resolved, err
 }
@@ -234,13 +362,34 @@ func resolveIP4PTarget(ctx context.Context, cfg ProxyConfig, network, address st
 // goroutine，断线重连循环期间会持续累积。
 type ctxCloseConn struct {
 	net.Conn
-	closeCh chan struct{}
-	once    sync.Once
+	closeCh    chan struct{}
+	once       sync.Once
+	generation uint64
+	fd         int64
+	closeErr   error
 }
 
+func (c *ctxCloseConn) closeWithReason(reason string) error {
+	c.once.Do(func() {
+		close(c.closeCh)
+		local, remote := "unknown", "unknown"
+		if c.Conn.LocalAddr() != nil {
+			local = c.Conn.LocalAddr().String()
+		}
+		if c.Conn.RemoteAddr() != nil {
+			remote = c.Conn.RemoteAddr().String()
+		}
+		zlog.Warnf("%s [Socket-Lifecycle] event=socket_closed engine_generation=%d socket_id=%d fd=%d close_timestamp=%s close_reason=%s local_address=%s remote_address=%s",
+			TAG, c.generation, c.fd, c.fd, time.Now().UTC().Format(time.RFC3339Nano), reason, local, remote)
+		c.closeErr = c.Conn.Close()
+	})
+	return c.closeErr
+}
+
+func (c *ctxCloseConn) SocketFD() int64 { return c.fd }
+
 func (c *ctxCloseConn) Close() error {
-	c.once.Do(func() { close(c.closeCh) })
-	return c.Conn.Close()
+	return c.closeWithReason("explicit_close")
 }
 
 // ReadFrom / WriteTo 必须显式代理，不能靠嵌入提升。
@@ -267,11 +416,20 @@ func (c *ctxCloseConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 
 // watchEngineCtx 包装 conn，使其随引擎 ctx 取消而关闭。
 func watchEngineCtx(ctx context.Context, conn net.Conn) net.Conn {
-	c := &ctxCloseConn{Conn: conn, closeCh: make(chan struct{})}
+	c := &ctxCloseConn{
+		Conn:       conn,
+		closeCh:    make(chan struct{}),
+		generation: engineGenerationFromContext(ctx),
+		fd:         socketFD(conn),
+	}
 	go func() {
 		select {
 		case <-ctx.Done():
-			_ = c.Conn.Close()
+			reason := "context_canceled"
+			if c.generation != 0 && !engineGenerationRunning(c.generation) {
+				reason = "engine_shutdown"
+			}
+			_ = c.closeWithReason(reason)
 		case <-c.closeCh:
 		}
 	}()
@@ -345,9 +503,7 @@ func dialTunnel(ctx context.Context, cfg ProxyConfig) (net.Conn, error) {
 		baseConn.Close()
 	}
 	if err == nil {
-		//if Debug {
-		//	targetConn = &DumpConn{Conn: targetConn, Prefix: "Client Local - Android"}
-		//}
+		targetConn = wrapTransportDiagnostics(targetConn, tunnelType, engineGenerationFromContext(ctx))
 	}
 
 	return targetConn, err
@@ -518,7 +674,7 @@ var (
 
 // lookupIP6Cached 是 resolver.LookupIP(ctx, "ip6", host) 的缓存版。
 // 只缓存成功结果：查询失败保持"逐次重试、失败不阻塞正常拨号"的语义；
-// 缓存按主机名全局共享（当前所有调用方均使用系统解析器，无按 dialer 区分的需求）。
+// 缓存按主机名共享；物理网络切换时由 notifyNetworkChanged 清空，避免跨网络复用旧结果。
 func lookupIP6Cached(ctx context.Context, resolver *net.Resolver, host string) ([]net.IP, error) {
 	now := time.Now()
 	ip4pAAAACacheMu.RLock()

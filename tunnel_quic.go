@@ -126,7 +126,12 @@ func init() {
 		// ==========================================
 		// 未命中，新建 QUIC 连接
 		// ==========================================
-		udpAddr, err := net.ResolveUDPAddr("udp", cfg.ProxyAddr)
+		resolvedPeer, err := resolveHostPort(parentCtx, newProtectedResolver(cfg, 5*time.Second), "udp", cfg.ProxyAddr)
+		if err != nil {
+			udpConn.Close()
+			return nil, err
+		}
+		udpAddr, err := net.ResolveUDPAddr("udp", resolvedPeer)
 		if err != nil {
 			udpConn.Close()
 			return nil, err
