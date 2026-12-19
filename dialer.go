@@ -357,7 +357,7 @@ func watchEngineCtx(ctx context.Context, conn net.Conn) net.Conn {
 		select {
 		case <-ctx.Done():
 			reason := "context_canceled"
-			if !engineGenerationRunning(c.generation) {
+			if c.generation != 0 && !engineGenerationRunning(c.generation) {
 				reason = "engine_shutdown"
 			}
 			_ = c.closeWithReason(reason)
