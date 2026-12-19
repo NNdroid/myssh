@@ -113,14 +113,14 @@ func FetchCertInfo(target string, useQUIC bool, serverName string, bindInterface
 		if err != nil {
 			return nil, err
 		}
-		udpConn, ok := baseConn.(*net.UDPConn)
+		packetConn, ok := baseConn.(net.PacketConn)
 		if !ok {
 			baseConn.Close()
-			return nil, fmt.Errorf("expected *net.UDPConn, got %T", baseConn)
+			return nil, fmt.Errorf("expected net.PacketConn, got %T", baseConn)
 		}
 		// quic.DialEarly does NOT take ownership of a caller-supplied PacketConn;
 		// without this the probe leaves one UDP socket behind on every success.
-		defer udpConn.Close()
+		defer packetConn.Close()
 
 		// Use the IP4P-resolved address. Re-resolving the original target here
 		// would produce 2001::...:0 and send QUIC Initials into a black hole.
@@ -137,7 +137,7 @@ func FetchCertInfo(target string, useQUIC bool, serverName string, bindInterface
 			InsecureSkipVerify: true,
 			NextProtos:         quicALPN,
 		}
-		conn, err := quic.DialEarly(ctx, udpConn, udpAddr, tlsConfig, nil)
+		conn, err := quic.DialEarly(ctx, packetConn, udpAddr, tlsConfig, nil)
 		if err != nil {
 			return nil, err
 		}
