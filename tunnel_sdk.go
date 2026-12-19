@@ -100,7 +100,7 @@ func sdkTCPDialer(cfg ProxyConfig) func(context.Context, string, string) (net.Co
 		if err != nil {
 			return nil, err
 		}
-		conn, err := newProtectedDialer(cfg, 10*time.Second).DialContext(ctx, network, target)
+		conn, err := NewOutboundDialer(cfg, 10*time.Second).DialContext(ctx, network, target)
 		if err != nil {
 			zlog.Errorf("[SDK-Dial] TCP connect failed: tunnel=%s network=%s requested=%s target=%s stage=tcp_connect err=%v",
 				cfg.TunnelType, network, address, target, err)
