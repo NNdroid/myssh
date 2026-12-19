@@ -56,3 +56,22 @@ func TestEngineGenerationDoesNotAllowStaleStop(t *testing.T) {
         t.Fatal("current generation should transition to stopped")
     }
 }
+
+func TestStaleGenerationCannotClearNewDialCancel(t *testing.T) {
+    first, _ := beginEngineGeneration()
+    second, _ := beginEngineGeneration()
+    firstCanceled := false
+    secondCanceled := false
+
+    setActiveDialCancel(first, func() { firstCanceled = true })
+    setActiveDialCancel(second, func() { secondCanceled = true })
+    clearActiveDialCancel(first)
+    cancelActiveDial()
+
+    if firstCanceled {
+        t.Fatal("stale generation cancellation callback should not be invoked")
+    }
+    if !secondCanceled {
+        t.Fatal("current generation cancellation callback was lost")
+    }
+}
