@@ -12,8 +12,8 @@ type physicalDNSServerSnapshot struct {
 }
 
 var (
-	physicalDNSServers atomic.Pointer[physicalDNSServerSnapshot]
-	physicalDNSRequired atomic.Bool
+	physicalDNSServers    atomic.Pointer[physicalDNSServerSnapshot]
+	physicalDNSRequired   atomic.Bool
 	physicalDNSRoundRobin atomic.Uint64
 )
 
