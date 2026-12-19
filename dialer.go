@@ -264,13 +264,30 @@ func resolveIP4PTarget(ctx context.Context, cfg ProxyConfig, network, address st
 // goroutine，断线重连循环期间会持续累积。
 type ctxCloseConn struct {
 	net.Conn
-	closeCh chan struct{}
-	once    sync.Once
+	closeCh   chan struct{}
+	once      sync.Once
+	generation uint64
+}
+
+func (c *ctxCloseConn) closeWithReason(reason string) {
+	c.once.Do(func() {
+		close(c.closeCh)
+		local, remote := "unknown", "unknown"
+		if c.Conn.LocalAddr() != nil {
+			local = c.Conn.LocalAddr().String()
+		}
+		if c.Conn.RemoteAddr() != nil {
+			remote = c.Conn.RemoteAddr().String()
+		}
+		zlog.Warnf("%s [Socket-Lifecycle] event=socket_closed engine_generation=%d socket_id=%p close_timestamp=%s close_reason=%s local_address=%s remote_address=%s",
+			TAG, c.generation, c.Conn, time.Now().UTC().Format(time.RFC3339Nano), reason, local, remote)
+		_ = c.Conn.Close()
+	})
 }
 
 func (c *ctxCloseConn) Close() error {
-	c.once.Do(func() { close(c.closeCh) })
-	return c.Conn.Close()
+	c.closeWithReason("explicit_close")
+	return nil
 }
 
 // ReadFrom / WriteTo 必须显式代理，不能靠嵌入提升。
@@ -297,11 +314,19 @@ func (c *ctxCloseConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 
 // watchEngineCtx 包装 conn，使其随引擎 ctx 取消而关闭。
 func watchEngineCtx(ctx context.Context, conn net.Conn) net.Conn {
-	c := &ctxCloseConn{Conn: conn, closeCh: make(chan struct{})}
+	c := &ctxCloseConn{
+		Conn: conn,
+		closeCh: make(chan struct{}),
+		generation: engineGenerationFromContext(ctx),
+	}
 	go func() {
 		select {
 		case <-ctx.Done():
-			_ = c.Conn.Close()
+			reason := "context_canceled"
+			if !engineGenerationRunning(c.generation) {
+				reason = "engine_shutdown"
+			}
+			c.closeWithReason(reason)
 		case <-c.closeCh:
 		}
 	}()
