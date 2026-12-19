@@ -137,6 +137,9 @@ func applyTCPConfig(conn net.Conn, cfg ProxyConfig) {
 }
 
 func socketFD(conn net.Conn) int64 {
+	if provider, ok := conn.(interface{ SocketFD() int64 }); ok {
+		return provider.SocketFD()
+	}
 	provider, ok := conn.(interface {
 		SyscallConn() (syscall.RawConn, error)
 	})
@@ -354,6 +357,8 @@ func (c *ctxCloseConn) closeWithReason(reason string) error {
 	})
 	return c.closeErr
 }
+
+func (c *ctxCloseConn) SocketFD() int64 { return c.fd }
 
 func (c *ctxCloseConn) Close() error {
 	return c.closeWithReason("explicit_close")
