@@ -267,9 +267,10 @@ type ctxCloseConn struct {
 	closeCh   chan struct{}
 	once      sync.Once
 	generation uint64
+	closeErr error
 }
 
-func (c *ctxCloseConn) closeWithReason(reason string) {
+func (c *ctxCloseConn) closeWithReason(reason string) error {
 	c.once.Do(func() {
 		close(c.closeCh)
 		local, remote := "unknown", "unknown"
@@ -281,13 +282,13 @@ func (c *ctxCloseConn) closeWithReason(reason string) {
 		}
 		zlog.Warnf("%s [Socket-Lifecycle] event=socket_closed engine_generation=%d socket_id=%p close_timestamp=%s close_reason=%s local_address=%s remote_address=%s",
 			TAG, c.generation, c.Conn, time.Now().UTC().Format(time.RFC3339Nano), reason, local, remote)
-		_ = c.Conn.Close()
+		c.closeErr = c.Conn.Close()
 	})
+	return c.closeErr
 }
 
 func (c *ctxCloseConn) Close() error {
-	c.closeWithReason("explicit_close")
-	return nil
+	return c.closeWithReason("explicit_close")
 }
 
 // ReadFrom / WriteTo 必须显式代理，不能靠嵌入提升。
@@ -326,7 +327,7 @@ func watchEngineCtx(ctx context.Context, conn net.Conn) net.Conn {
 			if !engineGenerationRunning(c.generation) {
 				reason = "engine_shutdown"
 			}
-			c.closeWithReason(reason)
+			_ = c.closeWithReason(reason)
 		case <-c.closeCh:
 		}
 	}()
