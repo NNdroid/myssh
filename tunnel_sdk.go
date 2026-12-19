@@ -49,6 +49,8 @@ func ownSDKConn(conn net.Conn, closeFn func() error) net.Conn {
 	return &sdkOwnedConn{Conn: conn, closeFn: closeFn}
 }
 
+func (c *sdkOwnedConn) SocketFD() int64 { return socketFD(c.Conn) }
+
 func (c *sdkOwnedConn) Close() error {
 	connErr := c.Conn.Close()
 	var ownerErr error
