@@ -76,3 +76,25 @@ func TestStaleGenerationCannotClearNewDialCancel(t *testing.T) {
 	}
 	markEngineGenerationStopped(second)
 }
+
+func TestUDPSocketDiagnosticsPreservePacketConn(t *testing.T) {
+	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, ok := packet.(net.Conn)
+	if !ok {
+		_ = packet.Close()
+		t.Fatalf("UDP PacketConn %T does not implement net.Conn", packet)
+	}
+	wrapped := wrapSocketDiagnostics(conn, "udp", 0)
+	if _, ok := wrapped.(net.PacketConn); !ok {
+		t.Fatalf("diagnostic wrapper %T must preserve net.PacketConn", wrapped)
+	}
+	if fd := socketFD(wrapped); fd < 0 {
+		t.Fatalf("diagnostic wrapper lost native socket fd: %d", fd)
+	}
+	if err := wrapped.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
