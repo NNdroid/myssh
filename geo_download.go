@@ -175,6 +175,9 @@ const downloadMaxAttempts = 2
 // dial / TLS / idle defaults and only overrides the header timeout.
 var ruleDownloadTransport = func() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
+	// Rule downloads are direct egress and must use the same protected physical
+	// socket path as tunnel setup; never inherit http.DefaultTransport's dialer.
+	t.DialContext = NewOutboundDialer(ProxyConfig{}, 10*time.Second).DialContext
 	t.ResponseHeaderTimeout = 30 * time.Second
 	return t
 }()
