@@ -123,7 +123,11 @@ func sdkQUICDialer(cfg ProxyConfig) func(context.Context, string, *tls.Config, *
 		if err != nil {
 			return nil, err
 		}
-		remote, err := net.ResolveUDPAddr("udp", target)
+		resolvedPeer, err := resolveHostPort(ctx, newProtectedResolver(cfg, 5*time.Second), "udp", target)
+		if err != nil {
+			return nil, err
+		}
+		remote, err := net.ResolveUDPAddr("udp", resolvedPeer)
 		if err != nil {
 			return nil, err
 		}
