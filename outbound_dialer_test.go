@@ -122,3 +122,28 @@ func TestNewOutboundDialerReturnsConnectedUDPSocket(t *testing.T) {
 		t.Fatalf("server ReadFrom: %v", err)
 	}
 }
+
+func TestPhysicalDNSResolverNeverFallsBackWhenVPNRequiresIt(t *testing.T) {
+	setPhysicalDNSRequired(true)
+	SetPhysicalDnsServers("")
+	t.Cleanup(func() {
+		setPhysicalDNSRequired(false)
+		SetPhysicalDnsServers("")
+	})
+
+	if _, err := physicalDNSAddress("10.0.0.1:53"); err == nil {
+		t.Fatal("expected missing physical DNS servers to fail closed")
+	}
+
+	SetPhysicalDnsServers("1.1.1.1,8.8.8.8")
+	address, err := physicalDNSAddress("10.0.0.1:53")
+	if err != nil {
+		t.Fatalf("physicalDNSAddress: %v", err)
+	}
+	if address == "10.0.0.1:53" {
+		t.Fatal("resolver used the process-default DNS endpoint instead of physical DNS")
+	}
+	if address != "1.1.1.1:53" && address != "8.8.8.8:53" {
+		t.Fatalf("unexpected physical DNS endpoint %q", address)
+	}
+}
