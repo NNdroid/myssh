@@ -14,23 +14,22 @@ import (
 // and an EOF later observed by the SSH transport.
 type transportDiagnosticConn struct {
     net.Conn
-    layer      string
-    generation uint64
-    once       sync.Once
+    layer        string
+    generation   uint64
+    terminalOnce sync.Once
+    closeOnce    sync.Once
 }
 
-func (c *transportDiagnosticConn) record(event, reason string, err error) {
-    c.once.Do(func() {
-        local, remote := "unknown", "unknown"
-        if c.Conn != nil && c.Conn.LocalAddr() != nil {
-            local = c.Conn.LocalAddr().String()
-        }
-        if c.Conn != nil && c.Conn.RemoteAddr() != nil {
-            remote = c.Conn.RemoteAddr().String()
-        }
-        zlog.Warnf("%s [Socket-Lifecycle] event=%s engine_generation=%d transport_layer=%s close_timestamp=%s close_reason=%s local_address=%s remote_address=%s error=%v",
-            TAG, event, c.generation, c.layer, time.Now().UTC().Format(time.RFC3339Nano), reason, local, remote, err)
-    })
+func (c *transportDiagnosticConn) log(event, timestampField, reason string, err error) {
+    local, remote := "unknown", "unknown"
+    if c.Conn != nil && c.Conn.LocalAddr() != nil {
+        local = c.Conn.LocalAddr().String()
+    }
+    if c.Conn != nil && c.Conn.RemoteAddr() != nil {
+        remote = c.Conn.RemoteAddr().String()
+    }
+    zlog.Warnf("%s [Socket-Lifecycle] event=%s engine_generation=%d transport_layer=%s %s=%s close_reason=%s local_address=%s remote_address=%s error=%v",
+        TAG, event, c.generation, c.layer, timestampField, time.Now().UTC().Format(time.RFC3339Nano), reason, local, remote, err)
 }
 
 func (c *transportDiagnosticConn) Read(p []byte) (int, error) {
@@ -40,7 +39,7 @@ func (c *transportDiagnosticConn) Read(p []byte) (int, error) {
         if errors.Is(err, io.EOF) {
             reason = "eof"
         }
-        c.record("read_terminal", reason, err)
+        c.terminalOnce.Do(func() { c.log("read_terminal", "event_timestamp", reason, err) })
     }
     return n, err
 }
@@ -48,13 +47,13 @@ func (c *transportDiagnosticConn) Read(p []byte) (int, error) {
 func (c *transportDiagnosticConn) Write(p []byte) (int, error) {
     n, err := c.Conn.Write(p)
     if err != nil {
-        c.record("write_terminal", "write_error", err)
+        c.terminalOnce.Do(func() { c.log("write_terminal", "event_timestamp", "write_error", err) })
     }
     return n, err
 }
 
 func (c *transportDiagnosticConn) Close() error {
-    c.record("close", "explicit_close", nil)
+    c.closeOnce.Do(func() { c.log("close", "close_timestamp", "explicit_close", nil) })
     return c.Conn.Close()
 }
 
