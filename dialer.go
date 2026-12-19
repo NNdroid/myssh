@@ -136,7 +136,8 @@ func applyTCPConfig(conn net.Conn, cfg ProxyConfig) {
 // the QUIC certificate probe cannot send a single packet. An unconnected
 // *net.UDPConn still satisfies both net.Conn and net.PacketConn.
 func dialSocket(ctx context.Context, cfg ProxyConfig, network, address string) (net.Conn, string, error) {
-	zlog.Debugf("%s [Dialer] 🎬 Starting dial (network=%s, address=%s)", TAG, network, address)
+	generation := engineGenerationFromContext(ctx)
+	zlog.Debugf("%s [Socket-Lifecycle] event=socket_create engine_generation=%d network=%s remote_address=%s connect_timestamp=%s", TAG, generation, network, address, time.Now().UTC().Format(time.RFC3339Nano))
 
 	dialer := newProtectedDialer(cfg, 10*time.Second)
 	if cfg.BindInterface == "" {
@@ -196,7 +197,7 @@ func dialSocket(ctx context.Context, cfg ProxyConfig, network, address string) (
 		zlog.Errorf("%s [Socket] ❌ Underlying %s connection failed: %v", TAG, strings.ToUpper(network), err)
 		return nil, "", err
 	}
-	zlog.Infof("%s [Socket] ✅ Underlying %s connection established successfully: %s", TAG, strings.ToUpper(network), address)
+	zlog.Infof("%s [Socket-Lifecycle] event=connected engine_generation=%d network=%s connect_timestamp=%s local_address=%s remote_address=%s", TAG, generation, strings.ToUpper(network), time.Now().UTC().Format(time.RFC3339Nano), conn.LocalAddr(), conn.RemoteAddr())
 
 	return conn, address, nil
 }
@@ -370,9 +371,7 @@ func dialTunnel(ctx context.Context, cfg ProxyConfig) (net.Conn, error) {
 		baseConn.Close()
 	}
 	if err == nil {
-		//if Debug {
-		//	targetConn = &DumpConn{Conn: targetConn, Prefix: "Client Local - Android"}
-		//}
+		targetConn = wrapTransportDiagnostics(targetConn, tunnelType, engineGenerationFromContext(ctx))
 	}
 
 	return targetConn, err
