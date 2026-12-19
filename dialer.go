@@ -27,7 +27,7 @@ type protectedOutboundDialer struct {
 }
 
 func (d *protectedOutboundDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	conn, _, err := dialSocket(ctx, d.cfg, network, address)
+	conn, _, err := dialSocketWithTimeout(ctx, d.cfg, network, address, d.timeout)
 	return conn, err
 }
 
@@ -136,10 +136,14 @@ func applyTCPConfig(conn net.Conn, cfg ProxyConfig) {
 // the QUIC certificate probe cannot send a single packet. An unconnected
 // *net.UDPConn still satisfies both net.Conn and net.PacketConn.
 func dialSocket(ctx context.Context, cfg ProxyConfig, network, address string) (net.Conn, string, error) {
+	return dialSocketWithTimeout(ctx, cfg, network, address, 10*time.Second)
+}
+
+func dialSocketWithTimeout(ctx context.Context, cfg ProxyConfig, network, address string, timeout time.Duration) (net.Conn, string, error) {
 	generation := engineGenerationFromContext(ctx)
 	zlog.Debugf("%s [Socket-Lifecycle] event=socket_create engine_generation=%d network=%s remote_address=%s connect_timestamp=%s", TAG, generation, network, address, time.Now().UTC().Format(time.RFC3339Nano))
 
-	dialer := newProtectedDialer(cfg, 10*time.Second)
+	dialer := newProtectedDialer(cfg, timeout)
 	if cfg.BindInterface == "" {
 		zlog.Debugf("%s [Dialer] 🌐 No explicit interface requested; Android physical Network binding remains mandatory in VPN mode", TAG)
 	}
