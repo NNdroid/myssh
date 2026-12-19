@@ -72,11 +72,14 @@ func newProtectedResolver(cfg ProxyConfig, timeout time.Duration) *net.Resolver 
 	return &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			// The resolver's server address is supplied by the OS and is normally
-			// numeric. This raw dial path deliberately does not install this resolver
-			// again, avoiding recursive DNS resolution.
+			// Never inherit a VPN process-default DNS endpoint. Android supplies
+			// the selected physical Network's DNS servers through SetPhysicalDnsServers.
+			physicalAddress, err := physicalDNSAddress(address)
+			if err != nil {
+				return nil, err
+			}
 			matchDialerNetwork(base, network)
-			return base.DialContext(ctx, network, address)
+			return base.DialContext(ctx, network, physicalAddress)
 		},
 	}
 }
