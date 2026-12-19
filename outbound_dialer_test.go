@@ -131,12 +131,12 @@ func TestPhysicalDNSResolverNeverFallsBackWhenVPNRequiresIt(t *testing.T) {
 		SetPhysicalDnsServers("")
 	})
 
-	if _, err := physicalDNSAddress("10.0.0.1:53"); err == nil {
+	if _, err := physicalDNSAddress("10.0.0.1:53", "udp"); err == nil {
 		t.Fatal("expected missing physical DNS servers to fail closed")
 	}
 
 	SetPhysicalDnsServers("1.1.1.1,8.8.8.8")
-	address, err := physicalDNSAddress("10.0.0.1:53")
+	address, err := physicalDNSAddress("10.0.0.1:53", "udp")
 	if err != nil {
 		t.Fatalf("physicalDNSAddress: %v", err)
 	}
