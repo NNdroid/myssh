@@ -74,7 +74,7 @@ func newProtectedResolver(cfg ProxyConfig, timeout time.Duration) *net.Resolver 
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 			// Never inherit a VPN process-default DNS endpoint. Android supplies
 			// the selected physical Network's DNS servers through SetPhysicalDnsServers.
-			physicalAddress, err := physicalDNSAddress(address)
+			physicalAddress, err := physicalDNSAddress(address, network)
 			if err != nil {
 				return nil, err
 			}
