@@ -205,7 +205,7 @@ func startSshTProxy(configJson string) int {
 				return
 			}
 			if dialAbortedByNetwork && networkResetPending.Swap(false) {
-				clearActiveDialCancel()
+				clearActiveDialCancel(generation)
 				dialCancel()
 				if client != nil {
 					client.Close()
@@ -216,7 +216,7 @@ func startSshTProxy(configJson string) int {
 				continue
 			}
 			if err != nil {
-				clearActiveDialCancel()
+				clearActiveDialCancel(generation)
 				dialCancel()
 				zlog.Errorf("%s [AutoSSH] ❌ Connection failed: %v", TAG, err)
 				emitState(StateReconnecting, err.Error())
@@ -257,7 +257,7 @@ func startSshTProxy(configJson string) int {
 			mu.Lock()
 			if ctx.Err() != nil {
 				mu.Unlock()
-				clearActiveDialCancel()
+				clearActiveDialCancel(generation)
 				dialCancel()
 				client.Close()
 				return
@@ -268,7 +268,7 @@ func startSshTProxy(configJson string) int {
 			// Keep that context alive for the entire SSH session: cancelling it here
 			// would close a successfully established XHTTP/stream transport and make
 			// client.Wait() report EOF immediately after the handshake.
-			clearActiveDialCancel()
+			clearActiveDialCancel(generation)
 			retryAttempt = 0
 			startIPv6EgressProbe(client)
 			zlog.Infof("%s [AutoSSH] ✅ SSH tunnel established successfully, global traffic taken over!", TAG)
@@ -404,6 +404,7 @@ func cancelActiveDial() {
 	activeDialMu.Lock()
 	cancel := activeDialCancel
 	activeDialCancel = nil
+	activeDialGeneration = 0
 	activeDialMu.Unlock()
 	if cancel != nil {
 		cancel()
