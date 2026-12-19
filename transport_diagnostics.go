@@ -54,7 +54,7 @@ func (c *transportDiagnosticConn) Write(p []byte) (int, error) {
 }
 
 func (c *transportDiagnosticConn) Unwrap() net.Conn { return c.Conn }
-func (c *transportDiagnosticConn) SocketFD() int64 { return c.fd }
+func (c *transportDiagnosticConn) SocketFD() int64  { return c.fd }
 
 func (c *transportDiagnosticConn) Close() error {
 	c.closeOnce.Do(func() { c.log("close", "close_timestamp", "explicit_close", nil) })
