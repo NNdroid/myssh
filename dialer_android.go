@@ -26,6 +26,7 @@ var (
 // VPN mode enables this before starting the engine; TProxy/direct modes leave it off.
 func SetProtectorRequired(required bool) {
 	protectorRequired.Store(required)
+	setPhysicalDNSRequired(required)
 }
 
 // RegisterProtector 注册宿主实现的 Protector
