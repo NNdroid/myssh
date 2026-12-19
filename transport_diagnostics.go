@@ -61,6 +61,44 @@ func (c *transportDiagnosticConn) Close() error {
 	return c.Conn.Close()
 }
 
+// packetDiagnosticConn preserves net.PacketConn methods while adding the same
+// lifecycle diagnostics used by stream sockets.
+type packetDiagnosticConn struct {
+	*transportDiagnosticConn
+	packet net.PacketConn
+}
+
+func (c *packetDiagnosticConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	n, addr, err := c.packet.ReadFrom(p)
+	if err != nil {
+		reason := "read_error"
+		if errors.Is(err, io.EOF) {
+			reason = "eof"
+		}
+		c.terminalOnce.Do(func() { c.log("read_terminal", "event_timestamp", reason, err) })
+	}
+	return n, addr, err
+}
+
+func (c *packetDiagnosticConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	n, err := c.packet.WriteTo(p, addr)
+	if err != nil {
+		c.terminalOnce.Do(func() { c.log("write_terminal", "event_timestamp", "write_error", err) })
+	}
+	return n, err
+}
+
+func wrapSocketDiagnostics(conn net.Conn, tunnelType string, generation uint64) net.Conn {
+	diagnostic, ok := wrapTransportDiagnostics(conn, tunnelType, generation).(*transportDiagnosticConn)
+	if !ok {
+		return conn
+	}
+	if packet, ok := conn.(net.PacketConn); ok {
+		return &packetDiagnosticConn{transportDiagnosticConn: diagnostic, packet: packet}
+	}
+	return diagnostic
+}
+
 func wrapTransportDiagnostics(conn net.Conn, tunnelType string, generation uint64) net.Conn {
 	if conn == nil {
 		return nil
@@ -71,6 +109,8 @@ func wrapTransportDiagnostics(conn net.Conn, tunnelType string, generation uint6
 		layer = "tcp_socket"
 	case "xhttp":
 		layer = "xhttptunnel_stream"
+	case "udp":
+		layer = "udp_socket"
 	}
 	return &transportDiagnosticConn{Conn: conn, layer: layer, generation: generation, fd: socketFD(conn)}
 }
