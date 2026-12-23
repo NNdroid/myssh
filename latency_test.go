@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -97,7 +98,9 @@ func TestCollectProbeSamples(t *testing.T) {
 // TestActiveSSHClientForConfig only lends the current AutoSSH client to an
 // identical node configuration. A different profile must use its own dial path.
 func TestActiveSSHClientForConfig(t *testing.T) {
+	mu.Lock()
 	oldClient, oldConfig := sshClient, activeSSHConfig
+	mu.Unlock()
 	defer func() {
 		mu.Lock()
 		sshClient, activeSSHConfig = oldClient, oldConfig
@@ -131,5 +134,17 @@ func TestActiveSSHClientForConfig(t *testing.T) {
 	changed.Pass = "different-secret"
 	if got, ok := activeSSHClientForConfig(changed); ok || got != nil {
 		t.Fatalf("different SSH credentials must not borrow active SSH client: got=%p ok=%v", got, ok)
+	}
+}
+
+
+// TestSSHHTTPTransportKeepsProbeSamplesOnOneTCPConnection guards the
+// steady-state measurement path: the three HTTP samples should share the
+// target connection instead of opening a fresh direct-tcpip channel each time.
+func TestSSHHTTPTransportKeepsProbeSamplesOnOneTCPConnection(t *testing.T) {
+	transport := newSSHHTTPTransport(&ssh.Client{}, 2*time.Second)
+	defer transport.CloseIdleConnections()
+	if transport.DisableKeepAlives {
+		t.Fatal("latency transport must keep HTTP connections alive across samples")
 	}
 }
