@@ -10,15 +10,25 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// newSSHHTTPTransport creates a per-probe HTTP transport over an SSH client.
-// HTTP keep-alive reuses the target TCP connection across probe samples; the
-// caller closes this transport after the probe. DialContext opens a cancellable
-// direct-tcpip channel on the existing SSH session.
+// newSSHHTTPTransport preserves one-shot HTTP connections for speed tests.
 func newSSHHTTPTransport(sshClient *ssh.Client, timeout time.Duration) *http.Transport {
+	return newSSHHTTPTransportWithKeepAlives(sshClient, timeout, false)
+}
+
+// newSSHLatencyHTTPTransport reuses the target TCP connection across the latency
+// samples, avoiding a new direct-tcpip channel for each HTTP request.
+func newSSHLatencyHTTPTransport(sshClient *ssh.Client, timeout time.Duration) *http.Transport {
+	return newSSHHTTPTransportWithKeepAlives(sshClient, timeout, true)
+}
+
+// newSSHHTTPTransportWithKeepAlives opens cancellable direct-tcpip channels on
+// the supplied SSH session. The caller owns the returned transport.
+func newSSHHTTPTransportWithKeepAlives(sshClient *ssh.Client, timeout time.Duration, keepAlive bool) *http.Transport {
 	return &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return sshClient.DialContext(ctx, "tcp", addr)
 		},
+		DisableKeepAlives:     !keepAlive,
 		ResponseHeaderTimeout: timeout,
 	}
 }
