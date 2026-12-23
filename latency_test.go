@@ -140,9 +140,14 @@ func TestActiveSSHClientForConfig(t *testing.T) {
 // steady-state measurement path: the three HTTP samples should share the
 // target connection instead of opening a fresh direct-tcpip channel each time.
 func TestSSHHTTPTransportKeepsProbeSamplesOnOneTCPConnection(t *testing.T) {
-	transport := newSSHHTTPTransport(&ssh.Client{}, 2*time.Second)
+	transport := newSSHLatencyHTTPTransport(&ssh.Client{}, 2*time.Second)
 	defer transport.CloseIdleConnections()
 	if transport.DisableKeepAlives {
 		t.Fatal("latency transport must keep HTTP connections alive across samples")
+	}
+	oneShot := newSSHHTTPTransport(&ssh.Client{}, 2*time.Second)
+	defer oneShot.CloseIdleConnections()
+	if !oneShot.DisableKeepAlives {
+		t.Fatal("speed-test transport must preserve one-shot HTTP connection behavior")
 	}
 }
