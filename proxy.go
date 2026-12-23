@@ -21,9 +21,10 @@ import (
 const TAG = "[M]"
 
 var (
-	sshClient    *ssh.Client
-	socksServer  *socks5.Server
-	mu           sync.Mutex
+	sshClient       *ssh.Client
+	activeSSHConfig ProxyConfig // config paired with sshClient; guarded by mu
+	socksServer     *socks5.Server
+	mu              sync.Mutex
 	globalConfig atomic.Pointer[GlobalConfig]
 	globalRouter atomic.Pointer[GeoRouter]
 
@@ -209,6 +210,7 @@ func triggerSSHReconnect() {
 	mu.Lock()
 	client := sshClient
 	sshClient = nil
+	activeSSHConfig = ProxyConfig{}
 	mu.Unlock()
 
 	if client == nil {
