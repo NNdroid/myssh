@@ -201,6 +201,8 @@ func triggerSSHReconnectFor(expected *ssh.Client) {
 		mu.Unlock()
 		return
 	}
+	sshClient = nil
+	activeSSHConfig = ProxyConfig{}
 	mu.Unlock()
 	// The owning AutoSSH loop cleans up before publishing a replacement.
 	expected.Close()
