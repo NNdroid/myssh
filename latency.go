@@ -8,11 +8,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 type PingRequest struct {
@@ -33,8 +36,9 @@ type PingResult struct {
 	//
 	// 加字段是向后兼容的：pingNodes 返回的是 JSON 字符串而非 gomobile 结构体，
 	// 老版本客户端解析时忽略未知键即可，**无需重新生成 AAR**。
-	HandshakeMs int64 `json:"handshakeMs"` // TCP 建连 + SSH 握手
-	HttpMs      int64 `json:"httpMs"`      // 隧道内 HTTP 往返（多次采样的中位数）
+	HandshakeMs  int64 `json:"handshakeMs"` // TCP 建连 + SSH 握手；复用活动会话时为 -1（未测）
+	HttpMs       int64 `json:"httpMs"`      // 隧道内 HTTP 往返（多次采样的中位数）
+	ReusedSession bool  `json:"reusedSession"` // true 表示复用 AutoSSH 活动会话，未重新 SSH 握手
 }
 
 var pingCancel atomic.Value
@@ -76,14 +80,18 @@ func pingNodes(profilesJson string, targetUrl string, timeoutMs int) string {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			latency, handshakeMs, httpMs, err := testSingleNodeTrueLatency(ctx, r.Config, targetUrl, time.Duration(timeoutMs)*time.Millisecond)
+			latency, handshakeMs, httpMs, reusedSession, err := testSingleNodeTrueLatency(ctx, r.Config, targetUrl, time.Duration(timeoutMs)*time.Millisecond)
 			if err != nil {
 				zlog.Errorf("[Latency] node %s failed: %v", r.Id, err)
 				resCh <- PingResult{Id: r.Id, Ok: false, Error: err.Error(), ErrorType: classifyPingError(err)}
 				return
 			}
-			zlog.Infof("[Latency] node %s success: %d ms (handshake %d ms + http %d ms)", r.Id, latency, handshakeMs, httpMs)
-			resCh <- PingResult{Id: r.Id, Ok: true, LatencyMs: latency, HandshakeMs: handshakeMs, HttpMs: httpMs}
+			if reusedSession {
+				zlog.Infof("[Latency] node %s success: %d ms (reused active SSH session; http %d ms)", r.Id, latency, httpMs)
+			} else {
+				zlog.Infof("[Latency] node %s success: %d ms (cold handshake %d ms + http %d ms)", r.Id, latency, handshakeMs, httpMs)
+			}
+			resCh <- PingResult{Id: r.Id, Ok: true, LatencyMs: latency, HandshakeMs: handshakeMs, HttpMs: httpMs, ReusedSession: reusedSession}
 		}(req)
 	}
 
@@ -99,34 +107,54 @@ func pingNodes(profilesJson string, targetUrl string, timeoutMs int) string {
 	return string(out)
 }
 
-// testSingleNodeTrueLatency 返回 (总耗时, 握手耗时, 隧道内 HTTP 耗时)。
-//
-// 计时分段而非只报总数，是为了让 UI 能解释延迟构成：跨洋节点里 SSH 握手
-// （TCP + KEX + 认证）常占大头，把它和真实 RTT 混在一个数字里会让用户
-// 误以为是链路问题。总耗时保持为两段之和，语义与旧版完全一致。
-//
-// 隧道内 HTTP 这一段取多次采样的中位数而不是单次首包耗时：首包要付建连与
-// 隧道数据路径建立的开销（Android 上常达秒级），单次采样也会被抖动带偏，
-// 两者都不是用户体感的稳态往返。
-func testSingleNodeTrueLatency(ctx context.Context, cfg ProxyConfig, targetUrl string, timeout time.Duration) (int64, int64, int64, error) {
+// activeSSHClientForConfig lends the current AutoSSH client only to an exact
+// matching node configuration. Client and config are published/cleared together
+// under mu, so a probe cannot accidentally borrow another node's session.
+func activeSSHClientForConfig(cfg ProxyConfig) (*ssh.Client, bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	if sshClient == nil || !reflect.DeepEqual(activeSSHConfig, cfg) {
+		return nil, false
+	}
+	return sshClient, true
+}
+
+// testSingleNodeTrueLatency prefers the already-established AutoSSH session.
+// A reused session has no SSH handshake to measure: HandshakeMs is -1 and
+// LatencyMs is the steady-state tunnel HTTP RTT. Other nodes retain cold dialing.
+func testSingleNodeTrueLatency(ctx context.Context, cfg ProxyConfig, targetUrl string, timeout time.Duration) (int64, int64, int64, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	start := time.Now()
+	if client, ok := activeSSHClientForConfig(cfg); ok {
+		httpMs, err := probeSSHClientLatency(ctx, client, targetUrl, timeout)
+		if err != nil {
+			return 0, -1, 0, true, err
+		}
+		return httpMs, -1, httpMs, true, nil
+	}
 
-	sshClient, conn, err := DialNode(ctx, cfg, true)
+	start := time.Now()
+	client, conn, err := DialNode(ctx, cfg, true)
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, 0, false, err
 	}
 	handshakeMs := time.Since(start).Milliseconds()
 	defer conn.Close()
-	defer sshClient.Close()
+	defer client.Close()
 
+	httpMs, err := probeSSHClientLatency(ctx, client, targetUrl, timeout)
+	if err != nil {
+		return 0, handshakeMs, 0, false, err
+	}
+	return handshakeMs + httpMs, handshakeMs, httpMs, false, nil
+}
+
+// probeSSHClientLatency owns only its HTTP transport and direct-tcpip channels.
+// It must never close the SSH client because the caller may borrow AutoSSH.
+func probeSSHClientLatency(ctx context.Context, client *ssh.Client, targetUrl string, timeout time.Duration) (int64, error) {
 	targetUrl = ensureHTTPScheme(targetUrl)
-
-	// 每次探测都需要指向该节点 sshClient 的独立 Transport，无法全局复用；
-	// 但必须显式关闭其空闲连接，否则批量 ping 会累积残留的 Transport 与连接。
-	transport := newSSHHTTPTransport(sshClient, timeout)
+	transport := newSSHHTTPTransport(client, timeout)
 	defer transport.CloseIdleConnections()
 
 	httpClient := &http.Client{
@@ -136,17 +164,11 @@ func testSingleNodeTrueLatency(ctx context.Context, cfg ProxyConfig, targetUrl s
 		},
 		Timeout: timeout,
 	}
-
-	// 隧道内 HTTP 这一段取多次采样的中位数而不是首包耗时：首包要付建连与隧道
-	// 数据路径建立的开销（Android 上常达秒级），是个冷启动离群值，恰好被中位数
-	// 滤掉；跨洋链路偶发重传造成的单样本尖峰同样被滤掉。
 	samples, err := collectProbeSamples(httpClient, ctx, targetUrl)
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, err
 	}
-	httpMs := medianInt64(samples)
-
-	return handshakeMs + httpMs, handshakeMs, httpMs, nil
+	return medianInt64(samples), nil
 }
 
 // probeSamples 是隧道内 HTTP 的采样次数：取中位数而非单次，首包的冷启动开销
