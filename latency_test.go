@@ -112,7 +112,7 @@ func TestActiveSSHClientForConfig(t *testing.T) {
 		User:              "probe",
 		TunnelType:        "xhttp",
 		ProxyAddr:         "https://cdn.example",
-		DnsTunnelServers:  []string{"1.1.1.1:53", "8.8.8.8:53"},
+		DnsTunnelServers: []string{"1.1.1.1:53", "8.8.8.8:53"},
 	}
 	mu.Lock()
 	sshClient, activeSSHConfig = client, active
