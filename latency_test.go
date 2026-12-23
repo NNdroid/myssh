@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"reflect"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // probeRTT 是可编程的 RoundTripper：按调用次序返回预设错误，其余返回 204。
@@ -88,5 +90,46 @@ func TestCollectProbeSamples(t *testing.T) {
 	s, err = collectProbeSamples(newClient(rt), ctx, "http://x/")
 	if err != nil || len(s) != 2 || rt.trips != 3 {
 		t.Fatalf("two samples survive: samples=%v err=%v trips=%d", s, err, rt.trips)
+	}
+}
+
+
+// TestActiveSSHClientForConfig only lends the current AutoSSH client to an
+// identical node configuration. A different profile must use its own dial path.
+func TestActiveSSHClientForConfig(t *testing.T) {
+	oldClient, oldConfig := sshClient, activeSSHConfig
+	defer func() {
+		mu.Lock()
+		sshClient, activeSSHConfig = oldClient, oldConfig
+		mu.Unlock()
+	}()
+
+	client := &ssh.Client{}
+	active := ProxyConfig{
+		SshAddr: "edge.example:22",
+		User: "probe",
+		TunnelType: "xhttp",
+		ProxyAddr: "https://cdn.example",
+		DnsTunnelServers: []string{"1.1.1.1:53", "8.8.8.8:53"},
+	}
+	mu.Lock()
+	sshClient, activeSSHConfig = client, active
+	mu.Unlock()
+
+	got, ok := activeSSHClientForConfig(active)
+	if !ok || got != client {
+		t.Fatalf("matching config should reuse active SSH client: got=%p ok=%v", got, ok)
+	}
+
+	changed := active
+	changed.DnsTunnelServers = []string{"9.9.9.9:53"}
+	if got, ok := activeSSHClientForConfig(changed); ok || got != nil {
+		t.Fatalf("different tunnel config must not borrow active SSH client: got=%p ok=%v", got, ok)
+	}
+
+	changed = active
+	changed.Pass = "different-secret"
+	if got, ok := activeSSHClientForConfig(changed); ok || got != nil {
+		t.Fatalf("different SSH credentials must not borrow active SSH client: got=%p ok=%v", got, ok)
 	}
 }
