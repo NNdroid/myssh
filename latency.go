@@ -154,7 +154,7 @@ func testSingleNodeTrueLatency(ctx context.Context, cfg ProxyConfig, targetUrl s
 // It must never close the SSH client because the caller may borrow AutoSSH.
 func probeSSHClientLatency(ctx context.Context, client *ssh.Client, targetUrl string, timeout time.Duration) (int64, error) {
 	targetUrl = ensureHTTPScheme(targetUrl)
-	transport := newSSHHTTPTransport(client, timeout)
+	transport := newSSHLatencyHTTPTransport(client, timeout)
 	defer transport.CloseIdleConnections()
 
 	httpClient := &http.Client{
