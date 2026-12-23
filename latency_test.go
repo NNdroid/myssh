@@ -94,7 +94,6 @@ func TestCollectProbeSamples(t *testing.T) {
 	}
 }
 
-
 // TestActiveSSHClientForConfig only lends the current AutoSSH client to an
 // identical node configuration. A different profile must use its own dial path.
 func TestActiveSSHClientForConfig(t *testing.T) {
@@ -109,11 +108,11 @@ func TestActiveSSHClientForConfig(t *testing.T) {
 
 	client := &ssh.Client{}
 	active := ProxyConfig{
-		SshAddr: "edge.example:22",
-		User: "probe",
-		TunnelType: "xhttp",
-		ProxyAddr: "https://cdn.example",
-		DnsTunnelServers: []string{"1.1.1.1:53", "8.8.8.8:53"},
+		SshAddr:           "edge.example:22",
+		User:              "probe",
+		TunnelType:        "xhttp",
+		ProxyAddr:         "https://cdn.example",
+		DnsTunnelServers:  []string{"1.1.1.1:53", "8.8.8.8:53"},
 	}
 	mu.Lock()
 	sshClient, activeSSHConfig = client, active
@@ -136,7 +135,6 @@ func TestActiveSSHClientForConfig(t *testing.T) {
 		t.Fatalf("different SSH credentials must not borrow active SSH client: got=%p ok=%v", got, ok)
 	}
 }
-
 
 // TestSSHHTTPTransportKeepsProbeSamplesOnOneTCPConnection guards the
 // steady-state measurement path: the three HTTP samples should share the
