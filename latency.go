@@ -36,8 +36,8 @@ type PingResult struct {
 	//
 	// 加字段是向后兼容的：pingNodes 返回的是 JSON 字符串而非 gomobile 结构体，
 	// 老版本客户端解析时忽略未知键即可，**无需重新生成 AAR**。
-	HandshakeMs  int64 `json:"handshakeMs"` // TCP 建连 + SSH 握手；复用活动会话时为 -1（未测）
-	HttpMs       int64 `json:"httpMs"`      // 隧道内 HTTP 往返（多次采样的中位数）
+	HandshakeMs   int64 `json:"handshakeMs"`  // TCP 建连 + SSH 握手；复用活动会话时为 -1（未测）
+	HttpMs        int64 `json:"httpMs"`       // 隧道内 HTTP 往返（多次采样的中位数）
 	ReusedSession bool  `json:"reusedSession"` // true 表示复用 AutoSSH 活动会话，未重新 SSH 握手
 }
 
