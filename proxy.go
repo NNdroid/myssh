@@ -25,8 +25,8 @@ var (
 	activeSSHConfig ProxyConfig // config paired with sshClient; guarded by mu
 	socksServer     *socks5.Server
 	mu              sync.Mutex
-	globalConfig atomic.Pointer[GlobalConfig]
-	globalRouter atomic.Pointer[GeoRouter]
+	globalConfig    atomic.Pointer[GlobalConfig]
+	globalRouter    atomic.Pointer[GeoRouter]
 
 	engineCancel      context.CancelFunc
 	engineDone        chan struct{}
