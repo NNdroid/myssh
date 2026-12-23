@@ -30,9 +30,9 @@ type PingResult struct {
 	Error     string `json:"error"`
 	ErrorType string `json:"errorType"` // timeout|connrefused|auth|hostkey|tcpforward|tls|dns|http|other|""
 
-	// 分段计时。LatencyMs == HandshakeMs + HttpMs（三段之和），单列出来是为了让
-	// UI 能解释「为什么这里 200ms 而系统 ping 只有 30ms」：握手含 TCP + SSH KEX/认证，
-	// 跨洋节点里它往往是主要开销，而不是网络 RTT。
+	// 分段计时。冷连接时 LatencyMs = HandshakeMs + HttpMs；复用活动会话时
+	// HandshakeMs = -1（未测），LatencyMs = HttpMs，避免把历史 SSH 建连成本
+	// 混入已经建立连接后的稳态时延。
 	//
 	// 加字段是向后兼容的：pingNodes 返回的是 JSON 字符串而非 gomobile 结构体，
 	// 老版本客户端解析时忽略未知键即可，**无需重新生成 AAR**。
