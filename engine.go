@@ -287,6 +287,10 @@ func startSshTProxy(configJson string) int {
 			}()
 
 			err = waitForSSHSession(client.Wait, dialCancel)
+			// Withdraw the session immediately when Wait reports closure, before
+			// state callbacks or reconnect backoff give a concurrent probe another
+			// chance to borrow a dead SSH client.
+			retireActiveSSHClient(client)
 			connectionCancel()
 			if ctx.Err() != nil {
 				return
