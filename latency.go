@@ -90,8 +90,8 @@ func CancelPing() {
 	}
 }
 
-// CancelPingByID cancels only the batch registered under batchID.
-func CancelPingByID(batchID string) {
+// CancelPingBatch cancels only the batch registered under batchID.
+func CancelPingBatch(batchID string) {
 	pingBatchMu.Lock()
 	batch := pingBatches[batchID]
 	delete(pingBatches, batchID)
@@ -102,12 +102,12 @@ func CancelPingByID(batchID string) {
 }
 
 func pingNodes(profilesJson string, targetUrl string, timeoutMs int) string {
-	return pingNodesWithID(profilesJson, targetUrl, timeoutMs, nextPingBatchID())
+	return pingNodesWithBatchId(profilesJson, targetUrl, timeoutMs, nextPingBatchID())
 }
 
-// pingNodesWithID allows a caller to cancel its own synchronous probe without
+// pingNodesWithBatchId allows a caller to cancel its own synchronous probe without
 // affecting unrelated manual, scheduled, or MCP latency batches.
-func pingNodesWithID(profilesJson string, targetUrl string, timeoutMs int, batchID string) string {
+func pingNodesWithBatchId(profilesJson string, targetUrl string, timeoutMs int, batchID string) string {
 	var reqs []PingRequest
 	if err := json.Unmarshal([]byte(profilesJson), &reqs); err != nil {
 		zlog.Errorf("[Latency] json unmarshal failed: %v", err)

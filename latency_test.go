@@ -166,7 +166,7 @@ func TestPingBatchCancellationIsScoped(t *testing.T) {
 	_ = batchA
 	_ = batchB
 
-	CancelPingByID("test-a")
+	CancelPingBatch("test-a")
 	if ctxA.Err() == nil {
 		t.Fatal("target batch should be canceled")
 	}
