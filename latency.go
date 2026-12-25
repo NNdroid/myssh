@@ -41,15 +41,111 @@ type PingResult struct {
 	ReusedSession bool  `json:"reusedSession"` // true 表示复用 AutoSSH 活动会话，未重新 SSH 握手
 }
 
-var pingCancel atomic.Value
+type pingBatch struct {
+	cancel context.CancelFunc
+}
 
+var (
+	pingBatchMu          sync.Mutex
+	pingBatches          = make(map[string]*pingBatch)
+	cancelledPingBatches = make(map[string]time.Time)
+	pingBatchSeq         atomic.Uint64
+)
+
+func nextPingBatchID() string {
+	return fmt.Sprintf("legacy-%d", pingBatchSeq.Add(1))
+}
+
+// registerPingBatch replaces only a previous batch with the same caller-owned ID.
+func registerPingBatch(id string, cancel context.CancelFunc) *pingBatch {
+	batch := &pingBatch{cancel: cancel}
+	now := time.Now()
+	pingBatchMu.Lock()
+	pruneCancelledPingBatchesLocked(now)
+	previous := pingBatches[id]
+	pingBatches[id] = batch
+	cancelBeforeRegister := cancelledPingBatches[id].After(now)
+	delete(cancelledPingBatches, id)
+	pingBatchMu.Unlock()
+	if previous != nil {
+		previous.cancel()
+	}
+	if cancelBeforeRegister {
+		cancel()
+	}
+	return batch
+}
+
+// pruneCancelledPingBatchesLocked bounds tombstones used to close the small race
+// where a caller cancels just before its synchronous PingNodes call registers.
+func pruneCancelledPingBatchesLocked(now time.Time) {
+	for id, expiresAt := range cancelledPingBatches {
+		if !now.Before(expiresAt) {
+			delete(cancelledPingBatches, id)
+		}
+	}
+	for len(cancelledPingBatches) > 256 {
+		var oldestID string
+		var oldest time.Time
+		for id, expiresAt := range cancelledPingBatches {
+			if oldest.IsZero() || expiresAt.Before(oldest) {
+				oldestID, oldest = id, expiresAt
+			}
+		}
+		delete(cancelledPingBatches, oldestID)
+	}
+}
+
+func unregisterPingBatch(id string, batch *pingBatch) {
+	pingBatchMu.Lock()
+	if pingBatches[id] == batch {
+		delete(pingBatches, id)
+	}
+	pingBatchMu.Unlock()
+}
+
+// CancelPing cancels every active latency batch for backwards compatibility.
 func CancelPing() {
-	if f, ok := pingCancel.Load().(context.CancelFunc); ok && f != nil {
-		f()
+	pingBatchMu.Lock()
+	active := make([]*pingBatch, 0, len(pingBatches))
+	for id, batch := range pingBatches {
+		active = append(active, batch)
+		delete(pingBatches, id)
+	}
+	clear(cancelledPingBatches)
+	pingBatchMu.Unlock()
+	for _, batch := range active {
+		batch.cancel()
+	}
+}
+
+// CancelPingBatch cancels only the batch registered under batchID.
+func CancelPingBatch(batchID string) {
+	pingBatchMu.Lock()
+	batch := pingBatches[batchID]
+	delete(pingBatches, batchID)
+	if batch == nil && strings.TrimSpace(batchID) != "" {
+		now := time.Now()
+		pruneCancelledPingBatchesLocked(now)
+		cancelledPingBatches[batchID] = now.Add(time.Minute)
+		pruneCancelledPingBatchesLocked(now)
+	}
+	pingBatchMu.Unlock()
+	if batch != nil {
+		batch.cancel()
 	}
 }
 
 func pingNodes(profilesJson string, targetUrl string, timeoutMs int) string {
+	return pingNodesWithBatchId(profilesJson, targetUrl, timeoutMs, nextPingBatchID())
+}
+
+// pingNodesWithBatchId allows a caller to cancel its own synchronous probe without
+// affecting unrelated manual, scheduled, or MCP latency batches.
+func pingNodesWithBatchId(profilesJson string, targetUrl string, timeoutMs int, batchID string) string {
+	if strings.TrimSpace(batchID) == "" {
+		batchID = nextPingBatchID()
+	}
 	var reqs []PingRequest
 	if err := json.Unmarshal([]byte(profilesJson), &reqs); err != nil {
 		zlog.Errorf("[Latency] json unmarshal failed: %v", err)
@@ -66,8 +162,11 @@ func pingNodes(profilesJson string, targetUrl string, timeoutMs int) string {
 	zlog.Infof("[Latency] ping batch start: target=%s, timeout=%dms, count=%d", targetUrl, timeoutMs, len(reqs))
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
-	pingCancel.Store(cancel)
-	defer cancel()
+	batch := registerPingBatch(batchID, cancel)
+	defer func() {
+		cancel()
+		unregisterPingBatch(batchID, batch)
+	}()
 
 	resCh := make(chan PingResult, len(reqs))
 	var wg sync.WaitGroup
@@ -77,8 +176,13 @@ func pingNodes(profilesJson string, targetUrl string, timeoutMs int) string {
 		wg.Add(1)
 		go func(r PingRequest) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				resCh <- PingResult{Id: r.Id, Ok: false, Error: ctx.Err().Error(), ErrorType: "timeout"}
+				return
+			}
 
 			latency, handshakeMs, httpMs, reusedSession, err := testSingleNodeTrueLatency(ctx, r.Config, targetUrl, time.Duration(timeoutMs)*time.Millisecond)
 			if err != nil {

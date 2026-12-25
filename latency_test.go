@@ -151,3 +151,39 @@ func TestSSHHTTPTransportKeepsProbeSamplesOnOneTCPConnection(t *testing.T) {
 		t.Fatal("speed-test transport must preserve one-shot HTTP connection behavior")
 	}
 }
+
+// TestPingBatchCancellationIsScoped verifies cancelling one caller-owned batch
+// does not cancel another concurrently active batch.
+func TestPingBatchCancellationIsScoped(t *testing.T) {
+	ctxA, cancelA := context.WithCancel(context.Background())
+	ctxB, cancelB := context.WithCancel(context.Background())
+	defer cancelA()
+	defer cancelB()
+
+	batchA := registerPingBatch("test-a", cancelA)
+	batchB := registerPingBatch("test-b", cancelB)
+	_ = batchA
+	_ = batchB
+
+	CancelPingBatch("test-a")
+	if ctxA.Err() == nil {
+		t.Fatal("target batch should be canceled")
+	}
+	if ctxB.Err() != nil {
+		t.Fatal("unrelated batch must remain active")
+	}
+	unregisterPingBatch("test-b", batchB)
+}
+
+// TestCancelPingBatchBeforeRegistrationClosesStartStopRace verifies a stop
+// arriving just before PingNodesWithBatchId registers is not lost.
+func TestCancelPingBatchBeforeRegistrationClosesStartStopRace(t *testing.T) {
+	CancelPingBatch("test-before-register")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	batch := registerPingBatch("test-before-register", cancel)
+	defer unregisterPingBatch("test-before-register", batch)
+	if ctx.Err() == nil {
+		t.Fatal("pre-registration cancellation must cancel the next matching batch")
+	}
+}

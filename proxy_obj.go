@@ -221,6 +221,17 @@ func (p *SshTProxy) CancelPing() {
 	CancelPing()
 }
 
+// PingNodesWithBatchId runs a latency batch associated with a caller-provided ID.
+// The ID must be unique among concurrently active batches.
+func (p *SshTProxy) PingNodesWithBatchId(profilesJson, targetUrl string, timeoutMs int, batchID string) string {
+	return pingNodesWithBatchId(profilesJson, targetUrl, timeoutMs, batchID)
+}
+
+// CancelPingBatch cancels only the latency batch with the supplied ID.
+func (p *SshTProxy) CancelPingBatch(batchID string) {
+	CancelPingBatch(batchID)
+}
+
 // ─── 统计 ──────────────────────────────────────────────────────────────────
 
 // GetTrafficStats returns the current traffic snapshot.
