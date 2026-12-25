@@ -48,6 +48,7 @@ type pingBatch struct {
 var (
 	pingBatchMu sync.Mutex
 	pingBatches = make(map[string]*pingBatch)
+	cancelledPingBatches = make(map[string]time.Time)
 	pingBatchSeq atomic.Uint64
 )
 
@@ -58,14 +59,41 @@ func nextPingBatchID() string {
 // registerPingBatch replaces only a previous batch with the same caller-owned ID.
 func registerPingBatch(id string, cancel context.CancelFunc) *pingBatch {
 	batch := &pingBatch{cancel: cancel}
+	now := time.Now()
 	pingBatchMu.Lock()
+	pruneCancelledPingBatchesLocked(now)
 	previous := pingBatches[id]
 	pingBatches[id] = batch
+	cancelBeforeRegister := cancelledPingBatches[id].After(now)
+	delete(cancelledPingBatches, id)
 	pingBatchMu.Unlock()
 	if previous != nil {
 		previous.cancel()
 	}
+	if cancelBeforeRegister {
+		cancel()
+	}
 	return batch
+}
+
+// pruneCancelledPingBatchesLocked bounds tombstones used to close the small race
+// where a caller cancels just before its synchronous PingNodes call registers.
+func pruneCancelledPingBatchesLocked(now time.Time) {
+	for id, expiresAt := range cancelledPingBatches {
+		if !now.Before(expiresAt) {
+			delete(cancelledPingBatches, id)
+		}
+	}
+	for len(cancelledPingBatches) > 256 {
+		var oldestID string
+		var oldest time.Time
+		for id, expiresAt := range cancelledPingBatches {
+			if oldest.IsZero() || expiresAt.Before(oldest) {
+				oldestID, oldest = id, expiresAt
+			}
+		}
+		delete(cancelledPingBatches, oldestID)
+	}
 }
 
 func unregisterPingBatch(id string, batch *pingBatch) {
@@ -84,6 +112,7 @@ func CancelPing() {
 		active = append(active, batch)
 		delete(pingBatches, id)
 	}
+	clear(cancelledPingBatches)
 	pingBatchMu.Unlock()
 	for _, batch := range active {
 		batch.cancel()
@@ -95,6 +124,12 @@ func CancelPingBatch(batchID string) {
 	pingBatchMu.Lock()
 	batch := pingBatches[batchID]
 	delete(pingBatches, batchID)
+	if batch == nil && strings.TrimSpace(batchID) != "" {
+		now := time.Now()
+		pruneCancelledPingBatchesLocked(now)
+		cancelledPingBatches[batchID] = now.Add(time.Minute)
+		pruneCancelledPingBatchesLocked(now)
+	}
 	pingBatchMu.Unlock()
 	if batch != nil {
 		batch.cancel()

@@ -175,3 +175,17 @@ func TestPingBatchCancellationIsScoped(t *testing.T) {
 	}
 	unregisterPingBatch("test-b", batchB)
 }
+
+
+// TestCancelPingBatchBeforeRegistrationClosesStartStopRace verifies a stop
+// arriving just before PingNodesWithBatchId registers is not lost.
+func TestCancelPingBatchBeforeRegistrationClosesStartStopRace(t *testing.T) {
+	CancelPingBatch("test-before-register")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	batch := registerPingBatch("test-before-register", cancel)
+	defer unregisterPingBatch("test-before-register", batch)
+	if ctx.Err() == nil {
+		t.Fatal("pre-registration cancellation must cancel the next matching batch")
+	}
+}
