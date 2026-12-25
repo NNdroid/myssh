@@ -234,6 +234,7 @@ func startSshTProxy(configJson string) int {
 					emitState(StateError, err.Error())
 					mu.Lock()
 					sshClient = nil
+					activeSSHConfig = ProxyConfig{}
 					mu.Unlock()
 					// wgWait waits for every tracked task, not just AutoSSH. Close
 					// DNS + SOCKS listeners as well or it can block forever after
@@ -263,6 +264,7 @@ func startSshTProxy(configJson string) int {
 				return
 			}
 			sshClient = client
+			activeSSHConfig = cfg
 			mu.Unlock()
 			// The tunnel's base connection is wrapped by watchEngineCtx using dialCtx.
 			// Keep that context alive for the entire SSH session: cancelling it here
@@ -298,7 +300,10 @@ func startSshTProxy(configJson string) int {
 			emitState(StateReconnecting, reason)
 
 			mu.Lock()
-			sshClient = nil
+			if sshClient == client {
+				sshClient = nil
+				activeSSHConfig = ProxyConfig{}
+			}
 			mu.Unlock()
 
 			killActiveProxyConnections()
@@ -477,6 +482,7 @@ func stopEngine() {
 	socksServer = nil
 	client := sshClient
 	sshClient = nil
+	activeSSHConfig = ProxyConfig{}
 	mu.Unlock()
 
 	if cancel != nil {
