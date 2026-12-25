@@ -287,6 +287,10 @@ func startSshTProxy(configJson string) int {
 			}()
 
 			err = waitForSSHSession(client.Wait, dialCancel)
+			// Withdraw the session immediately when Wait reports closure, before
+			// state callbacks or reconnect backoff give a concurrent probe another
+			// chance to borrow a dead SSH client.
+			retireActiveSSHClient(client)
 			connectionCancel()
 			if ctx.Err() != nil {
 				return
@@ -449,9 +453,7 @@ func notifyNetworkChanged() {
 // IP4P 端点变化共用这一条路径：两者都不可能给已建立的 socket 换四元组，
 // 唯一办法是让 client.Wait() 立即返回，由重连时的 IP4P 解析接上新端点。
 func dropCurrentSSHSession(reason string) {
-	mu.Lock()
-	client := sshClient
-	mu.Unlock()
+	client := takeActiveSSHClient()
 
 	if client == nil {
 		zlog.Infof("%s [AutoSSH] %s before an SSH session was established; nothing to reset", TAG, reason)
@@ -614,6 +616,7 @@ func maintainKeepAlive(ctx context.Context, client *ssh.Client) {
 		case <-ctx.Done():
 			// Close 掉 client 才能解除内层 goroutine 阻塞在 SendRequest 上的
 			// 等待，否则引擎停止时该 goroutine 会一直挂到 TCP 层超时。
+			retireActiveSSHClient(client)
 			client.Close()
 			return
 		case <-ticker.C:
@@ -635,6 +638,7 @@ func maintainKeepAlive(ctx context.Context, client *ssh.Client) {
 			select {
 			case <-ctx.Done():
 				timeoutTimer.Stop()
+				retireActiveSSHClient(client)
 				client.Close()
 				return
 
@@ -642,6 +646,7 @@ func maintainKeepAlive(ctx context.Context, client *ssh.Client) {
 				timeoutTimer.Stop()
 				if res.err != nil {
 					zlog.Warnf("%s [AutoSSH] ⚠️ Failed to send heartbeat: %v (Preparing to disconnect and rebuild)", TAG, res.err)
+					retireActiveSSHClient(client)
 					client.Close()
 					return
 				}
@@ -649,6 +654,7 @@ func maintainKeepAlive(ctx context.Context, client *ssh.Client) {
 
 			case <-timeoutTimer.C:
 				zlog.Warnf("%s [AutoSSH] ⚠️ Heartbeat response timed out severely (suspected network freeze), forcibly cutting off and rebuilding", TAG)
+				retireActiveSSHClient(client)
 				client.Close()
 				return
 			}

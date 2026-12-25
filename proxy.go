@@ -191,19 +191,42 @@ func isSSHConnectionLost(err error) bool {
 	return false
 }
 
+// retireActiveSSHClient removes a session from the reusable-session slot before
+// its owner closes it. A concurrent latency probe can then distinguish a retired
+// borrowed client from a still-current session and avoid reporting the close race
+// as a node outage.
+func retireActiveSSHClient(expected *ssh.Client) bool {
+	if expected == nil {
+		return false
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if sshClient != expected {
+		return false
+	}
+	sshClient = nil
+	activeSSHConfig = ProxyConfig{}
+	return true
+}
+
+// takeActiveSSHClient atomically withdraws and returns the current session.
+func takeActiveSSHClient() *ssh.Client {
+	mu.Lock()
+	defer mu.Unlock()
+	client := sshClient
+	sshClient = nil
+	activeSSHConfig = ProxyConfig{}
+	return client
+}
+
 // triggerSSHReconnect 在 UDPGW 建连失败且判定 SSH 已断时，立即清空会话并
 // 触发 AutoSSH 重连循环接管。
 //
 //	清理 udpgwMap/tcpConnMap，关闭 SSH client；AutoSSH 的 client.Wait() 随即返回进入重连。
 func triggerSSHReconnectFor(expected *ssh.Client) {
-	mu.Lock()
-	if expected == nil || sshClient != expected {
-		mu.Unlock()
+	if !retireActiveSSHClient(expected) {
 		return
 	}
-	sshClient = nil
-	activeSSHConfig = ProxyConfig{}
-	mu.Unlock()
 	// The owning AutoSSH loop cleans up before publishing a replacement.
 	expected.Close()
 }

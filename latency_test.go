@@ -187,3 +187,48 @@ func TestCancelPingBatchBeforeRegistrationClosesStartStopRace(t *testing.T) {
 		t.Fatal("pre-registration cancellation must cancel the next matching batch")
 	}
 }
+
+// TestRetireActiveSSHClientWithdrawsOnlyTheExpectedSession verifies a retired
+// client is no longer handed to latency probes, and a stale owner cannot clear
+// a newer AutoSSH session.
+func TestRetireActiveSSHClientWithdrawsOnlyTheExpectedSession(t *testing.T) {
+	mu.Lock()
+	oldClient, oldConfig := sshClient, activeSSHConfig
+	mu.Unlock()
+	defer func() {
+		mu.Lock()
+		sshClient, activeSSHConfig = oldClient, oldConfig
+		mu.Unlock()
+	}()
+
+	cfg := ProxyConfig{SshAddr: "edge.example:22", User: "probe"}
+	first := &ssh.Client{}
+	second := &ssh.Client{}
+
+	mu.Lock()
+	sshClient, activeSSHConfig = first, cfg
+	mu.Unlock()
+
+	if !activeSSHClientIsCurrent(first, cfg) {
+		t.Fatal("published client should be current")
+	}
+	if !retireActiveSSHClient(first) {
+		t.Fatal("expected current client to be retired")
+	}
+	if activeSSHClientIsCurrent(first, cfg) {
+		t.Fatal("retired client must no longer be current")
+	}
+	if got, ok := activeSSHClientForConfig(cfg); ok || got != nil {
+		t.Fatalf("retired client must not be lent to probes: got=%p ok=%v", got, ok)
+	}
+
+	mu.Lock()
+	sshClient, activeSSHConfig = second, cfg
+	mu.Unlock()
+	if retireActiveSSHClient(first) {
+		t.Fatal("stale owner must not retire a replacement client")
+	}
+	if got, ok := activeSSHClientForConfig(cfg); !ok || got != second {
+		t.Fatalf("replacement session should remain published: got=%p ok=%v", got, ok)
+	}
+}

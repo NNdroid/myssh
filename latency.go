@@ -223,6 +223,12 @@ func activeSSHClientForConfig(cfg ProxyConfig) (*ssh.Client, bool) {
 	return sshClient, true
 }
 
+func activeSSHClientIsCurrent(client *ssh.Client, cfg ProxyConfig) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	return client != nil && sshClient == client && reflect.DeepEqual(activeSSHConfig, cfg)
+}
+
 // testSingleNodeTrueLatency prefers the already-established AutoSSH session.
 // A reused session has no SSH handshake to measure: HandshakeMs is -1 and
 // LatencyMs is the steady-state tunnel HTTP RTT. Other nodes retain cold dialing.
@@ -232,10 +238,24 @@ func testSingleNodeTrueLatency(ctx context.Context, cfg ProxyConfig, targetUrl s
 
 	if client, ok := activeSSHClientForConfig(cfg); ok {
 		httpMs, err := probeSSHClientLatency(ctx, client, targetUrl, timeout)
-		if err != nil {
+		if err == nil {
+			return httpMs, -1, httpMs, true, nil
+		}
+		// If AutoSSH retired this exact client while the probe was in flight,
+		// the error is a session-lifecycle race, not evidence that the node is
+		// unreachable. Try a replacement session once before falling back to
+		// an independent cold dial.
+		if activeSSHClientIsCurrent(client, cfg) {
 			return 0, -1, 0, true, err
 		}
-		return httpMs, -1, httpMs, true, nil
+		if replacement, available := activeSSHClientForConfig(cfg); available && replacement != client {
+			if replacementMs, replacementErr := probeSSHClientLatency(ctx, replacement, targetUrl, timeout); replacementErr == nil {
+				return replacementMs, -1, replacementMs, true, nil
+			} else if activeSSHClientIsCurrent(replacement, cfg) {
+				return 0, -1, 0, true, replacementErr
+			}
+		}
+		zlog.Warnf("[Latency] borrowed SSH session was retired during probe; retrying with a fresh connection: %v", err)
 	}
 
 	start := time.Now()
