@@ -108,6 +108,9 @@ func pingNodes(profilesJson string, targetUrl string, timeoutMs int) string {
 // pingNodesWithBatchId allows a caller to cancel its own synchronous probe without
 // affecting unrelated manual, scheduled, or MCP latency batches.
 func pingNodesWithBatchId(profilesJson string, targetUrl string, timeoutMs int, batchID string) string {
+	if strings.TrimSpace(batchID) == "" {
+		batchID = nextPingBatchID()
+	}
 	var reqs []PingRequest
 	if err := json.Unmarshal([]byte(profilesJson), &reqs); err != nil {
 		zlog.Errorf("[Latency] json unmarshal failed: %v", err)
