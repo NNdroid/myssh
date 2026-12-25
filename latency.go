@@ -46,10 +46,10 @@ type pingBatch struct {
 }
 
 var (
-	pingBatchMu sync.Mutex
-	pingBatches = make(map[string]*pingBatch)
+	pingBatchMu          sync.Mutex
+	pingBatches          = make(map[string]*pingBatch)
 	cancelledPingBatches = make(map[string]time.Time)
-	pingBatchSeq atomic.Uint64
+	pingBatchSeq         atomic.Uint64
 )
 
 func nextPingBatchID() string {

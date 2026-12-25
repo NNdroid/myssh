@@ -152,7 +152,6 @@ func TestSSHHTTPTransportKeepsProbeSamplesOnOneTCPConnection(t *testing.T) {
 	}
 }
 
-
 // TestPingBatchCancellationIsScoped verifies cancelling one caller-owned batch
 // does not cancel another concurrently active batch.
 func TestPingBatchCancellationIsScoped(t *testing.T) {
@@ -175,7 +174,6 @@ func TestPingBatchCancellationIsScoped(t *testing.T) {
 	}
 	unregisterPingBatch("test-b", batchB)
 }
-
 
 // TestCancelPingBatchBeforeRegistrationClosesStartStopRace verifies a stop
 // arriving just before PingNodesWithBatchId registers is not lost.
