@@ -151,3 +151,27 @@ func TestSSHHTTPTransportKeepsProbeSamplesOnOneTCPConnection(t *testing.T) {
 		t.Fatal("speed-test transport must preserve one-shot HTTP connection behavior")
 	}
 }
+
+
+// TestPingBatchCancellationIsScoped verifies cancelling one caller-owned batch
+// does not cancel another concurrently active batch.
+func TestPingBatchCancellationIsScoped(t *testing.T) {
+	ctxA, cancelA := context.WithCancel(context.Background())
+	ctxB, cancelB := context.WithCancel(context.Background())
+	defer cancelA()
+	defer cancelB()
+
+	batchA := registerPingBatch("test-a", cancelA)
+	batchB := registerPingBatch("test-b", cancelB)
+	_ = batchA
+	_ = batchB
+
+	CancelPingByID("test-a")
+	if ctxA.Err() == nil {
+		t.Fatal("target batch should be canceled")
+	}
+	if ctxB.Err() != nil {
+		t.Fatal("unrelated batch must remain active")
+	}
+	unregisterPingBatch("test-b", batchB)
+}
