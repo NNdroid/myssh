@@ -635,7 +635,7 @@ func maintainKeepAlive(ctx context.Context, client *ssh.Client) {
 			case <-ctx.Done():
 				timeoutTimer.Stop()
 				retireActiveSSHClient(client)
-			client.Close()
+				client.Close()
 				return
 
 			case res := <-resCh:
@@ -643,7 +643,7 @@ func maintainKeepAlive(ctx context.Context, client *ssh.Client) {
 				if res.err != nil {
 					zlog.Warnf("%s [AutoSSH] ⚠️ Failed to send heartbeat: %v (Preparing to disconnect and rebuild)", TAG, res.err)
 					retireActiveSSHClient(client)
-			client.Close()
+					client.Close()
 					return
 				}
 				zlog.Infof("%s [AutoSSH] 💓 Heartbeat normal | Latency: %dms", TAG, res.duration.Milliseconds())
@@ -651,7 +651,7 @@ func maintainKeepAlive(ctx context.Context, client *ssh.Client) {
 			case <-timeoutTimer.C:
 				zlog.Warnf("%s [AutoSSH] ⚠️ Heartbeat response timed out severely (suspected network freeze), forcibly cutting off and rebuilding", TAG)
 				retireActiveSSHClient(client)
-			client.Close()
+				client.Close()
 				return
 			}
 		}

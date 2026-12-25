@@ -188,7 +188,6 @@ func TestCancelPingBatchBeforeRegistrationClosesStartStopRace(t *testing.T) {
 	}
 }
 
-
 // TestRetireActiveSSHClientWithdrawsOnlyTheExpectedSession verifies a retired
 // client is no longer handed to latency probes, and a stale owner cannot clear
 // a newer AutoSSH session.
