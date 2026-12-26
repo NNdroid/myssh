@@ -326,24 +326,29 @@ func StartWebServer(bind string, port int, logPath string, workDir string, webUs
 				zap.L().Sugar().Warnf("%s [WebServer] Failed to parse domain activity: %v (raw: %s)", TAG, err, domainActivityJSON)
 			}
 
+			tpStatus := myssh.GetTProxyStatus()
 			proxyMu.Lock()
 			currentRunning := proxyRunning
 			currentNode := proxyRunningNode
 			proxyMu.Unlock()
 
 			c.JSON(http.StatusOK, gin.H{
-				"sys_cpu":       fmt.Sprintf("%.1f%%", sysStats.CpuPercent),
-				"sys_mem":       fmt.Sprintf("%.0f/%.0f MB", sysStats.MemAllocMB, sysStats.MemSysMB),
-				"sys_goroutine": sysStats.Goroutines,
-				"tx_rate":       trafficStats.TxRate,
-				"rx_rate":       trafficStats.RxRate,
-				"tx_total":      trafficStats.TxTotal,
-				"rx_total":      trafficStats.RxTotal,
-				"active_conns":  trafficStats.ActiveConns,
-				"total_conns":   trafficStats.TotalConns,
-				"top_domains":   topDomains,
-				"running":       currentRunning,
-				"running_node":  currentNode,
+				"sys_cpu":          fmt.Sprintf("%.1f%%", sysStats.CpuPercent),
+				"sys_mem":          fmt.Sprintf("%.0f/%.0f MB", sysStats.MemAllocMB, sysStats.MemSysMB),
+				"sys_goroutine":    sysStats.Goroutines,
+				"tx_rate":          trafficStats.TxRate,
+				"rx_rate":          trafficStats.RxRate,
+				"tx_total":         trafficStats.TxTotal,
+				"rx_total":         trafficStats.RxTotal,
+				"active_conns":     trafficStats.ActiveConns,
+				"total_conns":      trafficStats.TotalConns,
+				"top_domains":      topDomains,
+				"running":          currentRunning,
+				"running_node":     currentNode,
+				"engine_state":     myssh.NewSshTProxy().GetState(),
+				"last_error":       myssh.NewSshTProxy().GetLastError(),
+				"tproxy_supported": tpStatus.Supported,
+				"tproxy_running":   tpStatus.Running,
 			})
 		})
 
@@ -627,6 +632,8 @@ func StartWebServer(bind string, port int, logPath string, workDir string, webUs
 			logCacheManager.resetCache()
 			c.JSON(http.StatusOK, gin.H{"message": "Logs cleared"})
 		})
+
+		registerExtraAPIRoutes(apiV1, logPath, workDir)
 	}
 
 	router.NoRoute(func(c *gin.Context) {

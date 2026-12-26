@@ -295,6 +295,11 @@ type Settings struct {
 	DirectIPTags    []string `json:"direct_ip_tags"`
 	UdpgwAddr       string   `json:"udpgw_addr"`
 	UdpgwVersion    string   `json:"udpgw_version"`
+	TproxyEnabled   bool     `json:"tproxy_enabled"`
+	TproxyAddr      string   `json:"tproxy_addr"`
+	TproxyMark      int      `json:"tproxy_mark"`
+	TproxyTable     int      `json:"tproxy_table"`
+	TproxyMode      string   `json:"tproxy_mode"`
 }
 
 func InitDB(dbPath string) error {
@@ -364,7 +369,12 @@ func InitDB(dbPath string) error {
 		direct_site_tags TEXT,
 		direct_ip_tags TEXT,
 		udpgw_addr TEXT,
-		udpgw_version TEXT
+		udpgw_version TEXT,
+		tproxy_enabled BOOLEAN DEFAULT 0,
+		tproxy_addr TEXT DEFAULT '127.0.0.1:12345',
+		tproxy_mark INTEGER DEFAULT 255,
+		tproxy_table INTEGER DEFAULT 100,
+		tproxy_mode TEXT DEFAULT 'all'
 	);
 	INSERT OR IGNORE INTO settings (id, local_addr, dns_addr, local_dns_server, remote_dns_server, geosite_filepath, geoip_filepath, direct_site_tags, direct_ip_tags, udpgw_addr, udpgw_version)
 	VALUES (1, '127.0.0.1:1080', '127.0.0.1:5353', '223.5.5.5:53', '8.8.8.8:53', 'geosite.dat', 'geoip.dat', 'cn', 'cn', '127.0.0.1:7300', 'badvpn');
@@ -436,6 +446,11 @@ func InitDB(dbPath string) error {
 		"ALTER TABLE settings ADD COLUMN geoip_filepath TEXT DEFAULT 'geoip.dat';",
 		"ALTER TABLE settings ADD COLUMN direct_site_tags TEXT DEFAULT 'cn';",
 		"ALTER TABLE settings ADD COLUMN direct_ip_tags TEXT DEFAULT 'cn';",
+		"ALTER TABLE settings ADD COLUMN tproxy_enabled BOOLEAN DEFAULT 0;",
+		"ALTER TABLE settings ADD COLUMN tproxy_addr TEXT DEFAULT '127.0.0.1:12345';",
+		"ALTER TABLE settings ADD COLUMN tproxy_mark INTEGER DEFAULT 255;",
+		"ALTER TABLE settings ADD COLUMN tproxy_table INTEGER DEFAULT 100;",
+		"ALTER TABLE settings ADD COLUMN tproxy_mode TEXT DEFAULT 'all';",
 	}
 	for _, query := range migrations {
 		db.Exec(query) // Ignore errors (column already exists)
@@ -526,8 +541,8 @@ func GetSettings() (*Settings, error) {
 
 	var s Settings
 	var directSiteTags, directIPTags string
-	err := db.QueryRow("SELECT local_addr, dns_addr, local_dns_server, remote_dns_server, geosite_filepath, geoip_filepath, direct_site_tags, direct_ip_tags, udpgw_addr, udpgw_version FROM settings WHERE id = 1").
-		Scan(&s.LocalAddr, &s.DnsAddr, &s.LocalDnsServer, &s.RemoteDnsServer, &s.GeoSiteFilePath, &s.GeoIPFilePath, &directSiteTags, &directIPTags, &s.UdpgwAddr, &s.UdpgwVersion)
+	err := db.QueryRow("SELECT local_addr, dns_addr, local_dns_server, remote_dns_server, geosite_filepath, geoip_filepath, direct_site_tags, direct_ip_tags, udpgw_addr, udpgw_version, tproxy_enabled, tproxy_addr, tproxy_mark, tproxy_table, tproxy_mode FROM settings WHERE id = 1").
+		Scan(&s.LocalAddr, &s.DnsAddr, &s.LocalDnsServer, &s.RemoteDnsServer, &s.GeoSiteFilePath, &s.GeoIPFilePath, &directSiteTags, &directIPTags, &s.UdpgwAddr, &s.UdpgwVersion, &s.TproxyEnabled, &s.TproxyAddr, &s.TproxyMark, &s.TproxyTable, &s.TproxyMode)
 	if err != nil {
 		return nil, err
 	}
@@ -575,10 +590,22 @@ func validateSettings(s *Settings) error {
 		"local_dns_server":  s.LocalDnsServer,
 		"remote_dns_server": s.RemoteDnsServer,
 		"udpgw_addr":        s.UdpgwAddr,
+		"tproxy_addr":       s.TproxyAddr,
 	} {
 		if err := checkHostPort(field, value); err != nil {
 			return err
 		}
+	}
+	if s.TproxyMark < 0 {
+		return fmt.Errorf("tproxy_mark must be non-negative")
+	}
+	if s.TproxyTable < 0 {
+		return fmt.Errorf("tproxy_table must be non-negative")
+	}
+	switch strings.ToLower(strings.TrimSpace(s.TproxyMode)) {
+	case "", "all", "lan", "local":
+	default:
+		return fmt.Errorf("tproxy_mode must be all, lan, or local (got %q)", s.TproxyMode)
 	}
 	switch strings.ToLower(strings.TrimSpace(s.UdpgwVersion)) {
 	case "", "badvpn", "tun2proxy":
@@ -597,8 +624,8 @@ func UpdateSettings(s Settings) error {
 
 	directSiteTags := strings.Join(s.DirectSiteTags, ",")
 	directIPTags := strings.Join(s.DirectIPTags, ",")
-	_, err := db.Exec("UPDATE settings SET local_addr=?, dns_addr=?, local_dns_server=?, remote_dns_server=?, geosite_filepath=?, geoip_filepath=?, direct_site_tags=?, direct_ip_tags=?, udpgw_addr=?, udpgw_version=? WHERE id=1",
-		s.LocalAddr, s.DnsAddr, s.LocalDnsServer, s.RemoteDnsServer, s.GeoSiteFilePath, s.GeoIPFilePath, directSiteTags, directIPTags, s.UdpgwAddr, s.UdpgwVersion)
+	_, err := db.Exec("UPDATE settings SET local_addr=?, dns_addr=?, local_dns_server=?, remote_dns_server=?, geosite_filepath=?, geoip_filepath=?, direct_site_tags=?, direct_ip_tags=?, udpgw_addr=?, udpgw_version=?, tproxy_enabled=?, tproxy_addr=?, tproxy_mark=?, tproxy_table=?, tproxy_mode=? WHERE id=1",
+		s.LocalAddr, s.DnsAddr, s.LocalDnsServer, s.RemoteDnsServer, s.GeoSiteFilePath, s.GeoIPFilePath, directSiteTags, directIPTags, s.UdpgwAddr, s.UdpgwVersion, s.TproxyEnabled, s.TproxyAddr, s.TproxyMark, s.TproxyTable, s.TproxyMode)
 	return err
 }
 
@@ -663,6 +690,11 @@ func (p *Profile) buildProxyConfig(s *Settings) *myssh.ProxyConfig {
 		UdpgwVersion:                 udpgwVersion,
 		BindInterface:                p.BindInterface,
 		TcpBufferKB:                  p.TcpBufferKB, UdpMaxSessions: p.UdpMaxSessions, UdpIdleTimeoutSec: p.UdpIdleTimeoutSec, EcmpRaceCount: p.EcmpRaceCount,
+		TproxyEnabled:                  s.TproxyEnabled,
+		TproxyAddr:                     s.TproxyAddr,
+		TproxyMark:                     s.TproxyMark,
+		TproxyTable:                    s.TproxyTable,
+		TproxyMode:                     s.TproxyMode,
 		DnsTunnelDomain:                p.DnsTunnelDomain,
 		DnsTunnelServers:               dnsServers,
 		DnsTunnelType:                  p.DnsTunnelType,

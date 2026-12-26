@@ -63,6 +63,9 @@ document.addEventListener('DOMContentLoaded', () => {
             if (selector && selector.value !== mode) {
                 selector.value = mode;
             }
+            if (typeof render !== 'undefined' && render.trafficChart) {
+                requestAnimationFrame(() => render.trafficChart());
+            }
         },
         init: () => {
             const saved = theme.get();
@@ -123,13 +126,21 @@ document.addEventListener('DOMContentLoaded', () => {
     let state = {
         nodes: [],
         settings: {},
-        status: { running: false, running_node: "" },
-        logs: { content: '', pending: '', lastFetchFull: true },
+        status: { running: false, running_node: "", engine_state: "idle", last_error: "", tproxy_running: false, tproxy_supported: false },
+        logs: { content: '', pending: '', lastFetchFull: true, paused: false, search: '', filterLevel: 'all' },
+        trafficHistory: [],
+        pings: {},
+        pingingBatchId: null,
+        speedtests: {},
+        tproxyRules: null,
+        rulesEngine: 'nft',
         currentNodeId: null,
         selectedNodeId: null,
         controlsLocked: false,
         nodeFilter: '',
     };
+
+    const TRAFFIC_HISTORY_MAX = 60;
 
     // 日志视图最多保留的字符数：超出后从最早的一整行开始丢弃，
     // 防止长时间运行后 DOM 无限增长拖垮渲染。
@@ -217,10 +228,28 @@ document.addEventListener('DOMContentLoaded', () => {
         return logPrevLevel; // 续行（如多行堆栈）继承上一行颜色
     };
 
+    const applyLogFilterToLine = (div) => {
+        const search = (state.logs.search || '').trim().toLowerCase();
+        const levelFilter = state.logs.filterLevel || 'all';
+        const lineLevel = (div.dataset.level || 'info').toLowerCase();
+        const matchLevel = levelFilter === 'all' || lineLevel === levelFilter || (levelFilter === 'warn' && lineLevel === 'warning') || (levelFilter === 'error' && (lineLevel === 'fatal' || lineLevel === 'panic' || lineLevel === 'dpanic'));
+        const matchText = !search || div.textContent.toLowerCase().includes(search);
+        div.classList.toggle('log-hidden', !(matchLevel && matchText));
+    };
+
+    const applyLogFiltersAll = () => {
+        const logPre = el('logs');
+        if (!logPre) return;
+        for (const div of logPre.children) applyLogFilterToLine(div);
+    };
+
     const makeLogLine = (text) => {
         const div = document.createElement('div');
-        div.className = 'log-line log-' + logLevelOf(text);
+        const lv = logLevelOf(text);
+        div.className = 'log-line log-' + lv;
+        div.dataset.level = lv;
         div.textContent = text;
+        applyLogFilterToLine(div);
         return div;
     };
 
@@ -248,8 +277,39 @@ document.addEventListener('DOMContentLoaded', () => {
             const ind = el('status-indicator');
             const txt = el('status-text');
             const nodeTxt = el('status-node');
+            const stateBadge = el('status-state-badge');
+            const tpBadge = el('status-tproxy-badge');
+            const errTxt = el('status-error');
             const startBtn = el('start-btn');
             const stopBtn = el('stop-btn');
+
+            if (stateBadge) {
+                const st = state.status.engine_state || (state.status.running ? 'connected' : 'idle');
+                stateBadge.textContent = st;
+                stateBadge.className = 'badge ' + (st === 'connected' ? 'ok' : st === 'error' ? 'err' : st === 'connecting' ? 'warn' : '');
+            }
+            if (tpBadge) {
+                if (state.status.tproxy_running) {
+                    tpBadge.classList.remove('btn-hidden');
+                    tpBadge.className = 'badge running';
+                    tpBadge.textContent = 'TProxy ON';
+                } else if (state.status.tproxy_supported) {
+                    tpBadge.classList.remove('btn-hidden');
+                    tpBadge.className = 'badge';
+                    tpBadge.textContent = 'TProxy OFF';
+                } else {
+                    tpBadge.classList.add('btn-hidden');
+                }
+            }
+            if (errTxt) {
+                if (state.status.last_error) {
+                    errTxt.textContent = state.status.last_error;
+                    errTxt.classList.remove('btn-hidden');
+                } else {
+                    errTxt.textContent = '';
+                    errTxt.classList.add('btn-hidden');
+                }
+            }
 
             if (state.status.running) {
                 ind?.classList.add('connected');
@@ -264,6 +324,100 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (nodeTxt) nodeTxt.textContent = '-';
                 if (startBtn) startBtn.style.display = 'inline-flex';
                 if (stopBtn) stopBtn.style.display = 'none';
+            }
+        },
+        trafficChart: () => {
+            const canvas = el('traffic-chart');
+            if (!canvas) return;
+            const rect = canvas.parentElement.getBoundingClientRect();
+            if (rect.width === 0 || rect.height === 0) return;
+            const dpr = window.devicePixelRatio || 1;
+            canvas.width = Math.round(rect.width * dpr);
+            canvas.height = Math.round(rect.height * dpr);
+            const ctx = canvas.getContext('2d');
+            ctx.scale(dpr, dpr);
+            const w = rect.width;
+            const h = rect.height;
+            const padL = 58, padR = 10, padT = 10, padB = 22;
+            const plotW = Math.max(10, w - padL - padR);
+            const plotH = Math.max(10, h - padT - padB);
+
+            const cs = getComputedStyle(document.documentElement);
+            const gridColor = cs.getPropertyValue('--chart-grid').trim() || 'rgba(148,163,184,0.15)';
+            const textColor = cs.getPropertyValue('--text-muted').trim() || '#94a3b8';
+            const txColor = cs.getPropertyValue('--chart-tx').trim() || '#3b82f6';
+            const rxColor = cs.getPropertyValue('--chart-rx').trim() || '#10b981';
+
+            ctx.clearRect(0, 0, w, h);
+            const data = state.trafficHistory;
+            let maxVal = 1024;
+            for (const p of data) {
+                if (p.tx > maxVal) maxVal = p.tx;
+                if (p.rx > maxVal) maxVal = p.rx;
+            }
+            maxVal *= 1.15;
+
+            ctx.strokeStyle = gridColor;
+            ctx.lineWidth = 1;
+            ctx.fillStyle = textColor;
+            ctx.font = '10px ui-monospace, Menlo, monospace';
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+            for (let i = 0; i <= 3; i++) {
+                const y = padT + (plotH * i) / 3;
+                ctx.beginPath();
+                ctx.moveTo(padL, y);
+                ctx.lineTo(w - padR, y);
+                ctx.stroke();
+                const val = maxVal * (1 - i / 3);
+                ctx.fillText(formatBytesSmart(val, true), padL - 6, y);
+            }
+
+            const drawSeries = (key, color) => {
+                if (data.length < 2) return;
+                ctx.beginPath();
+                data.forEach((pt, idx) => {
+                    const x = padL + (plotW * idx) / (TRAFFIC_HISTORY_MAX - 1);
+                    const y = padT + plotH - (Math.max(0, pt[key]) / maxVal) * plotH;
+                    if (idx === 0) ctx.moveTo(x, y);
+                    else ctx.lineTo(x, y);
+                });
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 2;
+                ctx.lineJoin = 'round';
+                ctx.stroke();
+
+                const lastX = padL + (plotW * (data.length - 1)) / (TRAFFIC_HISTORY_MAX - 1);
+                ctx.lineTo(lastX, padT + plotH);
+                ctx.lineTo(padL, padT + plotH);
+                ctx.closePath();
+                ctx.globalAlpha = 0.14;
+                ctx.fillStyle = color;
+                ctx.fill();
+                ctx.globalAlpha = 1;
+            };
+            drawSeries('rx', rxColor);
+            drawSeries('tx', txColor);
+        },
+        tproxyRules: () => {
+            const r = state.tproxyRules;
+            const setupEl = el('tproxy-rules-setup');
+            const cleanEl = el('tproxy-rules-cleanup');
+            const noteEl = el('tproxy-rules-note');
+            if (!setupEl || !cleanEl) return;
+            if (!r) {
+                setupEl.textContent = '-';
+                cleanEl.textContent = '-';
+                if (noteEl) noteEl.textContent = '';
+                return;
+            }
+            if (noteEl) noteEl.textContent = r.routingNote || '';
+            if (state.rulesEngine === 'ipt') {
+                setupEl.textContent = r.iptSetup || '';
+                cleanEl.textContent = r.iptCleanup || '';
+            } else {
+                setupEl.textContent = r.nftSetup || '';
+                cleanEl.textContent = r.nftCleanup || '';
             }
         },
         nodes: () => {
@@ -313,8 +467,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 nodeTitle.textContent = node.name;
 
                 const badgesWrapper = document.createElement('div');
-                badgesWrapper.style.display = 'flex';
-                badgesWrapper.style.gap = '6px';
+                badgesWrapper.className = 'node-badges';
 
                 if (isRunning) {
                     const runBadge = document.createElement('span');
@@ -323,9 +476,32 @@ document.addEventListener('DOMContentLoaded', () => {
                     badgesWrapper.appendChild(runBadge);
                 }
 
+                const ping = state.pings[node.id];
+                if (ping) {
+                    const pBadge = document.createElement('span');
+                    if (ping.ok) {
+                        const ms = ping.latencyMs;
+                        pBadge.className = 'badge ' + (ms < 150 ? 'ok' : ms < 400 ? 'warn' : 'err');
+                        pBadge.textContent = `${ms} ms`;
+                        pBadge.title = ping.reusedSession ? 'Reused session' : `Handshake ${ping.handshakeMs} ms + HTTP ${ping.httpMs} ms`;
+                    } else {
+                        pBadge.className = 'badge err';
+                        pBadge.textContent = ping.errorType || 'ERR';
+                        pBadge.title = ping.error || 'Ping failed';
+                    }
+                    badgesWrapper.appendChild(pBadge);
+                }
+
+                if (node.ecmpRaceCount >= 2 && ['raw', 'http', 'websocket', 'h2', 'grpc', 'xhttp'].includes(node.tunnelType || 'raw')) {
+                    const ecmpBadge = document.createElement('span');
+                    ecmpBadge.className = 'badge accent';
+                    ecmpBadge.textContent = `ECMP×${node.ecmpRaceCount}`;
+                    badgesWrapper.appendChild(ecmpBadge);
+                }
+
                 const typeBadge = document.createElement('span');
                 typeBadge.className = 'badge';
-                typeBadge.textContent = (node.tunnelType || 'BASE').toUpperCase();
+                typeBadge.textContent = (node.tunnelType || 'RAW').toUpperCase();
                 badgesWrapper.appendChild(typeBadge);
 
                 nodeHeader.appendChild(nodeTitle);
@@ -358,17 +534,48 @@ document.addEventListener('DOMContentLoaded', () => {
                 infoTraffic.appendChild(trafLabel);
                 infoTraffic.appendChild(trafVal);
 
+                const stRes = state.speedtests[node.id];
+                if (stRes) {
+                    const infoSpeed = document.createElement('div');
+                    infoSpeed.className = 'node-info-row';
+                    const spLabel = document.createElement('span');
+                    spLabel.textContent = i18n.t('label_speedtest') || 'Speedtest';
+                    const spVal = document.createElement('span');
+                    spVal.textContent = stRes.error ? `ERR: ${stRes.error}` : `↓${Number(stRes.downMbps || 0).toFixed(1)} Mbps${stRes.upMbps ? ` ↑${Number(stRes.upMbps).toFixed(1)} Mbps` : ''}`;
+                    infoSpeed.appendChild(spLabel);
+                    infoSpeed.appendChild(spVal);
+                    nodeCard.appendChild(infoSpeed);
+                }
+
                 const actions = document.createElement('div');
                 actions.className = 'node-actions';
 
                 if (!isRunning) {
                     const startBtn = document.createElement('button');
                     startBtn.className = 'btn btn-sm accent';
-                    startBtn.dataset.action = 'start';
+                    startBtn.dataset.action = state.status.running ? 'switch' : 'start';
                     startBtn.dataset.id = node.id;
-                    startBtn.textContent = i18n.t('btn_start') || 'Start';
+                    startBtn.textContent = state.status.running ? (i18n.t('btn_switch') || 'Switch') : (i18n.t('btn_start') || 'Start');
                     actions.appendChild(startBtn);
                 }
+
+                const pingBtn = document.createElement('button');
+                pingBtn.className = 'btn btn-sm';
+                pingBtn.dataset.action = 'ping';
+                pingBtn.dataset.id = node.id;
+                pingBtn.textContent = i18n.t('btn_ping') || 'Ping';
+
+                const speedBtn = document.createElement('button');
+                speedBtn.className = 'btn btn-sm';
+                speedBtn.dataset.action = 'speedtest';
+                speedBtn.dataset.id = node.id;
+                speedBtn.textContent = i18n.t('btn_speed') || 'Speed';
+
+                const dupBtn = document.createElement('button');
+                dupBtn.className = 'btn btn-sm';
+                dupBtn.dataset.action = 'duplicate';
+                dupBtn.dataset.id = node.id;
+                dupBtn.textContent = i18n.t('btn_copy') || 'Copy';
 
                 const editBtn = document.createElement('button');
                 editBtn.className = 'btn btn-sm';
@@ -382,6 +589,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 delBtn.dataset.id = node.id;
                 delBtn.textContent = i18n.t('btn_delete');
 
+                actions.appendChild(pingBtn);
+                actions.appendChild(speedBtn);
+                actions.appendChild(dupBtn);
                 actions.appendChild(editBtn);
                 actions.appendChild(delBtn);
 
@@ -396,15 +606,27 @@ document.addEventListener('DOMContentLoaded', () => {
         },
         settings: () => {
             const form = el('settings-form');
-            if (!form) return;
-            for (const key in state.settings) {
-                const input = form.elements[key];
-                if (input) {
-                    if (Array.isArray(state.settings[key])) {
-                        input.value = state.settings[key].join(', ');
-                    } else {
-                        input.value = state.settings[key];
+            if (form) {
+                for (const key in state.settings) {
+                    const input = form.elements[key];
+                    if (input) {
+                        if (Array.isArray(state.settings[key])) {
+                            input.value = state.settings[key].join(', ');
+                        } else if (input.type === 'checkbox') {
+                            input.checked = !!state.settings[key];
+                        } else {
+                            input.value = state.settings[key] ?? '';
+                        }
                     }
+                }
+            }
+            const tpForm = el('tproxy-form');
+            if (tpForm) {
+                for (const key of ['tproxy_enabled', 'tproxy_addr', 'tproxy_mark', 'tproxy_table', 'tproxy_mode']) {
+                    const input = tpForm.elements[key];
+                    if (!input) continue;
+                    if (input.type === 'checkbox') input.checked = !!state.settings[key];
+                    else if (state.settings[key] !== undefined && state.settings[key] !== '') input.value = state.settings[key];
                 }
             }
         },
@@ -432,11 +654,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 state.logs.content = state.logs.content.slice(nl + 1);
                 if (logPre.firstElementChild) logPre.firstElementChild.remove();
             }
-            // 仅当用户本来就停留在日志底部附近时才自动滚动；
-            // 往上翻阅历史日志时不打扰（否则每 2 秒被拽回底部无法阅读）。
-            const nearBottom = logPre.scrollHeight - logPre.scrollTop - logPre.clientHeight < 48;
-            if (nearBottom) {
-                logPre.scrollTop = logPre.scrollHeight;
+            // 仅当未暂停且用户停留在底部附近时自动滚动
+            if (!state.logs.paused) {
+                const nearBottom = logPre.scrollHeight - logPre.scrollTop - logPre.clientHeight < 48;
+                if (nearBottom) {
+                    logPre.scrollTop = logPre.scrollHeight;
+                }
             }
         }
     };
@@ -597,6 +820,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 const targetPanel = el(tab.dataset.panel + '-panel');
                 if (targetPanel) targetPanel.classList.add('active');
                 tab.classList.add('active');
+                if (tab.dataset.panel === 'dashboard') {
+                    requestAnimationFrame(() => render.trafficChart());
+                } else if (tab.dataset.panel === 'tproxy') {
+                    actions.fetchDiagnostics().catch(() => {});
+                    actions.fetchTProxyRules().catch(() => {});
+                }
                 // 记住停留的面板，刷新/重开后回到原位
                 try { localStorage.setItem('active_tab', tab.dataset.panel); } catch (_) {}
             }
@@ -605,7 +834,7 @@ document.addEventListener('DOMContentLoaded', () => {
             e.preventDefault();
             const form = el('settings-form');
             const formData = new FormData(form);
-            const newSettings = {};
+            const newSettings = { ...state.settings };
             for (const [key, value] of formData.entries()) {
                 newSettings[key] = (key === 'direct_site_tags' || key === 'direct_ip_tags') ? value.split(',').map(s => s.trim()).filter(Boolean) : value;
             }
@@ -613,6 +842,28 @@ document.addEventListener('DOMContentLoaded', () => {
             if (res.message) {
                 showToast(i18n.t('alert_settings_saved'), 'success');
                 state.settings = newSettings;
+            } else {
+                showToast(`${i18n.t('alert_save_failed')}: ${res.error}`, 'error');
+            }
+        },
+        saveTProxySettings: async (e) => {
+            e.preventDefault();
+            const form = el('tproxy-form');
+            if (!form) return;
+            const newSettings = {
+                ...state.settings,
+                tproxy_enabled: !!form.elements['tproxy_enabled'].checked,
+                tproxy_addr: (form.elements['tproxy_addr'].value || '').trim(),
+                tproxy_mode: form.elements['tproxy_mode'].value || 'all',
+                tproxy_mark: Number.parseInt(form.elements['tproxy_mark'].value || '255', 10) || 0,
+                tproxy_table: Number.parseInt(form.elements['tproxy_table'].value || '100', 10) || 0,
+            };
+            const res = await api.post('/settings', newSettings);
+            if (res.message) {
+                showToast(i18n.t('alert_settings_saved'), 'success');
+                state.settings = newSettings;
+                await actions.fetchTProxyRules();
+                await actions.fetchDiagnostics();
             } else {
                 showToast(`${i18n.t('alert_save_failed')}: ${res.error}`, 'error');
             }
@@ -635,6 +886,47 @@ document.addEventListener('DOMContentLoaded', () => {
                 document.querySelectorAll('.node-item').forEach(item => item.classList.remove('selected'));
                 e.target.closest('.node-item')?.classList.add('selected');
                 await handlers.startProxy();
+            } else if (action === 'switch') {
+                setControlsLocked(true);
+                showToast(i18n.t('alert_switching') || 'Switching node…', 'info');
+                const res = await api.post('/switch', { node_id: id });
+                if (res.message) {
+                    state.selectedNodeId = id;
+                    showToast(i18n.t('status_connected'), 'success');
+                    await actions.fetchStatus();
+                    render.nodes();
+                } else {
+                    showToast(`${i18n.t('alert_start_failed')}: ${res.error}`, 'error');
+                }
+                setControlsLocked(false);
+            } else if (action === 'ping') {
+                button.disabled = true;
+                const res = await api.post('/nodes/ping', { node_ids: [id], timeout_ms: 8000 });
+                button.disabled = false;
+                if (Array.isArray(res.results)) {
+                    res.results.forEach(r => { state.pings[r.id] = r; });
+                    render.nodes();
+                } else if (res.error) {
+                    showToast(res.error, 'error');
+                }
+            } else if (action === 'speedtest') {
+                button.disabled = true;
+                button.textContent = '…';
+                showToast(i18n.t('alert_speedtest_started') || 'Speedtest running…', 'info');
+                const res = await api.post(`/nodes/${id}/speedtest`, { timeout_ms: 20000 });
+                state.speedtests[id] = res || { error: 'empty' };
+                button.disabled = false;
+                render.nodes();
+                if (res && res.error) showToast(`Speedtest failed: ${res.error}`, 'error');
+                else showToast(`Speedtest: ↓${Number(res.downMbps || 0).toFixed(1)} Mbps`, 'success');
+            } else if (action === 'duplicate') {
+                const res = await api.post(`/nodes/${id}/duplicate`, {});
+                if (res.message) {
+                    showToast(i18n.t('alert_duplicated') || 'Node duplicated', 'success');
+                    await actions.fetchNodes();
+                } else {
+                    showToast(res.error || 'Duplicate failed', 'error');
+                }
             } else if (action === 'edit') {
                 modal.open(state.nodes.find(n => n.id === id));
             } else if (action === 'delete') {
@@ -772,6 +1064,115 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
         },
+        downloadLogs: async () => {
+            try {
+                const res = await fetch('/api/v1/log-download', { headers: getHeaders() });
+                handleAuthError(res);
+                if (!res.ok) {
+                    showToast('Failed to download logs', 'error');
+                    return;
+                }
+                const blob = await res.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `myssh_${new Date().toISOString().slice(0, 10)}.log`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        },
+        pingAllNodes: async () => {
+            const btn = el('ping-all-btn');
+            if (state.pingingBatchId) {
+                await api.post('/nodes/ping/cancel', { batch_id: state.pingingBatchId });
+                state.pingingBatchId = null;
+                if (btn) btn.textContent = i18n.t('btn_ping_all') || 'Ping All';
+                return;
+            }
+            const batchId = `web-${Date.now()}`;
+            state.pingingBatchId = batchId;
+            if (btn) btn.textContent = i18n.t('btn_cancel') || 'Cancel';
+            const res = await api.post('/nodes/ping', { batch_id: batchId, timeout_ms: 8000 });
+            if (state.pingingBatchId === batchId) {
+                state.pingingBatchId = null;
+                if (btn) btn.textContent = i18n.t('btn_ping_all') || 'Ping All';
+            }
+            if (Array.isArray(res.results)) {
+                res.results.forEach(r => { state.pings[r.id] = r; });
+                render.nodes();
+                const okCount = res.results.filter(r => r.ok).length;
+                showToast(`Ping finished: ${okCount}/${res.results.length} OK`, okCount > 0 ? 'success' : 'warn');
+            } else if (res.error) {
+                showToast(res.error, 'error');
+            }
+        },
+        fetchSSHFp: async () => {
+            const form = el('node-form');
+            const sshAddr = (form?.elements['sshAddr']?.value || '').trim();
+            const bindInterface = (form?.elements['bindInterface']?.value || '').trim();
+            if (!sshAddr) {
+                showToast(i18n.t('error_ssh_addr_required'), 'error');
+                return;
+            }
+            const btn = el('fetch-ssh-fp-btn');
+            if (btn) btn.disabled = true;
+            const res = await api.post('/probe/ssh-fingerprint', { ssh_addr: sshAddr, bind_interface: bindInterface });
+            if (btn) btn.disabled = false;
+            if (res.fingerprint) {
+                form.elements['serverFingerprint'].value = res.fingerprint;
+                showToast('SSH fingerprint fetched', 'success');
+            } else {
+                showToast(`SSH probe failed: ${res.error || 'empty'}`, 'error');
+            }
+        },
+        fetchCertFp: async () => {
+            const form = el('node-form');
+            const ttype = form?.elements['tunnelType']?.value || '';
+            const target = (form?.elements['proxyAddr']?.value || form?.elements['sshAddr']?.value || '').trim();
+            const serverName = (form?.elements['serverName']?.value || '').trim();
+            const bindInterface = (form?.elements['bindInterface']?.value || '').trim();
+            const useQUIC = ['quic', 'h3', 'webtransport', 'masque'].includes(ttype);
+            if (!target) {
+                showToast(i18n.t('error_proxy_addr_required'), 'error');
+                return;
+            }
+            const btn = el('fetch-cert-fp-btn');
+            if (btn) btn.disabled = true;
+            const res = await api.post('/probe/cert-fingerprint', { target, use_quic: useQUIC, server_name: serverName, bind_interface: bindInterface });
+            if (btn) btn.disabled = false;
+            if (res.fingerprint) {
+                form.elements['serverCertFingerprint'].value = res.fingerprint;
+                showToast('Certificate fingerprint fetched', 'success');
+            } else {
+                showToast(`Cert probe failed: ${res.error || 'empty'}`, 'error');
+            }
+        },
+        copyText: async (text) => {
+            if (!text) return;
+            try {
+                await navigator.clipboard.writeText(text);
+                showToast('Copied to clipboard', 'success');
+            } catch (_) {
+                showToast('Copy failed', 'error');
+            }
+        },
+        updateGeoRules: async () => {
+            const btn = el('update-rules-btn');
+            if (btn) btn.disabled = true;
+            showToast('Updating GeoSite / GeoIP rules…', 'info');
+            const res = await api.post('/rules/update', {});
+            if (btn) btn.disabled = false;
+            if (res.message) {
+                showToast(res.message, 'success');
+                await actions.fetchDiagnostics();
+            } else {
+                showToast(`Rule update failed: ${res.error}`, 'error');
+            }
+        },
         exportNodes: async () => {
             // 必须走 /nodes/export：列表端点 /nodes 已脱敏（不含凭据），只有
             // 专用导出端点返回完整数据。
@@ -861,8 +1262,20 @@ document.addEventListener('DOMContentLoaded', () => {
             // /dashboard-stats 同时携带运行状态与系统/流量指标（/status 只有运行状态）。
             const res = await api.get('/dashboard-stats');
             if (res && !res.error) {
-                state.status = { running: !!res.running, running_node: res.running_node || "" };
+                state.status = {
+                    running: !!res.running,
+                    running_node: res.running_node || "",
+                    engine_state: res.engine_state || (res.running ? 'connected' : 'idle'),
+                    last_error: res.last_error || "",
+                    tproxy_running: !!res.tproxy_running,
+                    tproxy_supported: !!res.tproxy_supported,
+                };
+                state.trafficHistory.push({ tx: Number(res.tx_rate) || 0, rx: Number(res.rx_rate) || 0 });
+                if (state.trafficHistory.length > TRAFFIC_HISTORY_MAX) {
+                    state.trafficHistory.shift();
+                }
                 render.status();
+                render.trafficChart();
                 if (state.status.running && !state.selectedNodeId) {
                     state.selectedNodeId = state.status.running_node;
                 }
@@ -897,6 +1310,95 @@ document.addEventListener('DOMContentLoaded', () => {
                         domainList.appendChild(li);
                     }
                 }
+            }
+        },
+        fetchConnections: async () => {
+            const list = el('conn-list');
+            if (!list) return;
+            const res = await api.get('/connections');
+            list.innerHTML = '';
+            if (!Array.isArray(res) || res.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'text-muted';
+                empty.style.padding = '12px 0';
+                empty.textContent = i18n.t('text_no_conns') || 'No active connections';
+                list.appendChild(empty);
+                return;
+            }
+            res.slice(0, 50).forEach(conn => {
+                const row = document.createElement('div');
+                row.className = 'conn-item';
+                const target = document.createElement('span');
+                target.className = 'conn-target';
+                target.textContent = conn.target_addr || conn.target_host || '-';
+                const meta = document.createElement('span');
+                meta.className = 'conn-meta';
+                const proto = (conn.protocol || 'tcp').toUpperCase();
+                const route = (conn.route || 'proxy').toUpperCase();
+                const xfer = (conn.read_bytes || conn.write_bytes) ? ` · ↑${formatBytesSmart(conn.write_bytes || 0)} ↓${formatBytesSmart(conn.read_bytes || 0)}` : '';
+                meta.textContent = `${proto} · ${route}${xfer}`;
+                row.appendChild(target);
+                row.appendChild(meta);
+                list.appendChild(row);
+            });
+        },
+        fetchDiagnostics: async () => {
+            const [diag, tags] = await Promise.all([api.get('/diagnostics'), api.get('/rules/tags')]);
+            if (diag && !diag.error) {
+                if (el('diag-state')) el('diag-state').textContent = diag.state || '-';
+                if (el('diag-dropped')) el('diag-dropped').textContent = diag.dropped_events ?? 0;
+                if (el('diag-err')) el('diag-err').textContent = diag.last_error || '-';
+                if (el('diag-ipv6')) {
+                    const v6 = diag.ipv6_egress;
+                    el('diag-ipv6').textContent = typeof v6 === 'string' ? v6 : (v6 && (v6.state || v6.status)) ? (v6.state || v6.status) : JSON.stringify(v6 || '-');
+                }
+                const tp = diag.tproxy;
+                if (tp) {
+                    if (el('tp-os')) el('tp-os').textContent = tp.os || '-';
+                    if (el('tp-addr')) el('tp-addr').textContent = tp.listenAddr || '-';
+                    if (el('tp-mark-table')) el('tp-mark-table').textContent = `${tp.mark || 0} / ${tp.table || 0}`;
+                    if (el('tp-mode')) el('tp-mode').textContent = tp.mode || 'all';
+                    if (el('tp-err')) el('tp-err').textContent = tp.lastError || '-';
+                    const chips = el('tproxy-status-chips');
+                    if (chips) {
+                        chips.innerHTML = '';
+                        const addChip = (label, ok, warn = false) => {
+                            const s = document.createElement('span');
+                            s.className = 'badge ' + (ok ? 'ok' : warn ? 'warn' : 'err');
+                            s.textContent = label;
+                            chips.appendChild(s);
+                        };
+                        addChip(tp.supported ? 'Linux Supported' : `Unsupported (${tp.os})`, !!tp.supported);
+                        addChip(tp.running ? 'Running' : 'Stopped', !!tp.running, !tp.running);
+                        addChip(tp.isRoot ? 'Root/Admin' : 'Non-root', !!tp.isRoot, !tp.isRoot);
+                        addChip(`ip_forward=${tp.ipForwardV4 ? '1' : '0'}`, !!tp.ipForwardV4, !tp.ipForwardV4);
+                        addChip(`nft ${tp.hasNft ? '✓' : '✗'}`, !!tp.hasNft, !tp.hasNft);
+                        addChip(`iptables ${tp.hasIptables ? '✓' : '✗'}`, !!tp.hasIptables, !tp.hasIptables);
+                        addChip(`ip ${tp.hasIp ? '✓' : '✗'}`, !!tp.hasIp, !tp.hasIp);
+                        addChip(tp.ruleDetected ? 'Rule Detected' : 'No Rule Found', !!tp.ruleDetected, !tp.ruleDetected);
+                    }
+                }
+            }
+            if (tags && el('diag-geo-tags')) {
+                const gs = Array.isArray(tags.geosite) ? tags.geosite.length : 0;
+                const gi = Array.isArray(tags.geoip) ? tags.geoip.length : 0;
+                el('diag-geo-tags').textContent = `${gs} / ${gi}`;
+            }
+        },
+        fetchTProxyRules: async () => {
+            const form = el('tproxy-form');
+            const body = form ? {
+                tproxy_addr: (form.elements['tproxy_addr']?.value || '').trim(),
+                tproxy_mark: Number.parseInt(form.elements['tproxy_mark']?.value || '0', 10) || 0,
+                tproxy_table: Number.parseInt(form.elements['tproxy_table']?.value || '0', 10) || 0,
+                tproxy_mode: form.elements['tproxy_mode']?.value || '',
+            } : {};
+            const res = await api.post('/tproxy/rules', body);
+            if (res && !res.error) {
+                state.tproxyRules = res;
+                render.tproxyRules();
+            } else if (res && res.error) {
+                showToast(res.error, 'error');
             }
         },
         fetchLogs: async () => {
@@ -949,6 +1451,39 @@ document.addEventListener('DOMContentLoaded', () => {
 
             bind('node-form', 'submit', handlers.saveNode);
             bind('settings-form', 'submit', handlers.saveSettings);
+            bind('tproxy-form', 'submit', handlers.saveTProxySettings);
+            bind('preview-rules-btn', 'click', () => actions.fetchTProxyRules());
+            bind('refresh-diag-btn', 'click', () => { actions.fetchDiagnostics(); actions.fetchTProxyRules(); });
+            bind('update-rules-btn', 'click', handlers.updateGeoRules);
+            bind('copy-rules-setup-btn', 'click', () => handlers.copyText(el('tproxy-rules-setup')?.textContent));
+            bind('copy-rules-cleanup-btn', 'click', () => handlers.copyText(el('tproxy-rules-cleanup')?.textContent));
+            el('rules-engine-switch')?.addEventListener('click', (e) => {
+                const btn = e.target.closest('.seg-btn');
+                if (!btn) return;
+                document.querySelectorAll('#rules-engine-switch .seg-btn').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                state.rulesEngine = btn.dataset.engine || 'nft';
+                render.tproxyRules();
+            });
+            bind('fetch-ssh-fp-btn', 'click', handlers.fetchSSHFp);
+            bind('fetch-cert-fp-btn', 'click', handlers.fetchCertFp);
+            bind('ping-all-btn', 'click', handlers.pingAllNodes);
+            bind('refresh-conns-btn', 'click', () => actions.fetchConnections());
+            bind('download-log-btn', 'click', handlers.downloadLogs);
+            bind('toggle-log-pause-btn', 'click', () => {
+                state.logs.paused = !state.logs.paused;
+                const b = el('toggle-log-pause-btn');
+                if (b) b.textContent = state.logs.paused ? (i18n.t('btn_resume') || 'Resume') : (i18n.t('btn_pause') || 'Pause');
+            });
+            bind('log-search-input', 'input', (e) => {
+                state.logs.search = e.target.value;
+                applyLogFiltersAll();
+            });
+            bind('log-filter-level', 'change', (e) => {
+                state.logs.filterLevel = e.target.value;
+                applyLogFiltersAll();
+            });
+            window.addEventListener('resize', () => render.trafficChart());
             bind('node-list', 'click', handlers.nodeListClick);
             bind('clear-log-btn', 'click', handlers.clearLogs);
             bind('log-level-select', 'change', async (e) => {
@@ -1007,13 +1542,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 actions.fetchNodes(),
                 actions.fetchSettings(),
                 actions.fetchStatus(),
+                actions.fetchConnections(),
             ]);
             await actions.fetchLogs().catch(() => {});
             setControlsLocked(false);
             
             // 轮询回调必须吞掉异常（如 token 过期时 handleAuthError 抛出），
             // 否则每 2-5 秒产生一条 unhandled rejection。
-            setInterval(() => { actions.fetchStatus().catch(() => {}); }, 5000);
+            setInterval(() => { actions.fetchStatus().catch(() => {}); actions.fetchConnections().catch(() => {}); }, 2500);
             setInterval(() => { actions.fetchLogs().catch(() => {}); }, 2000);
         }
     };

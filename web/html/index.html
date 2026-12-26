@@ -36,6 +36,7 @@
         <div class="nav-buttons">
             <button class="nav-tab active" data-panel="dashboard" data-i18n="nav_dashboard">Dashboard & Logs</button>
             <button class="nav-tab" data-panel="nodes" data-i18n="nav_nodes">Node Management</button>
+            <button class="nav-tab" data-panel="tproxy" data-i18n="nav_tproxy">TProxy & Diagnostics</button>
             <button class="nav-tab" data-panel="settings" data-i18n="nav_settings">Global Settings</button>
         </div>
         <div class="nav-controls">
@@ -57,11 +58,18 @@
             <div class="status-banner card">
                 <div class="status-indicator" id="status-indicator"></div>
                 <div class="status-info">
-                    <h2 id="status-text" data-i18n="status_disconnected">Stopped</h2>
+                    <h2>
+                        <span id="status-text" data-i18n="status_disconnected">Stopped</span>
+                        <span id="status-state-badge" class="badge">idle</span>
+                        <span id="status-tproxy-badge" class="badge btn-hidden">TProxy</span>
+                    </h2>
                     <p id="status-node" class="text-muted">-</p>
+                    <p id="status-error" class="text-muted mono btn-hidden" style="color: var(--danger); font-size: 12px;"></p>
                 </div>
-                <button id="start-btn" class="btn accent" data-i18n="btn_start_proxy">Start Proxy</button>
-                <button id="stop-btn" class="btn danger btn-hidden" data-i18n="btn_stop_proxy">Stop Proxy</button>
+                <div class="status-actions">
+                    <button id="start-btn" class="btn accent" data-i18n="btn_start_proxy">Start Proxy</button>
+                    <button id="stop-btn" class="btn danger btn-hidden" data-i18n="btn_stop_proxy">Stop Proxy</button>
+                </div>
             </div>
 
             <!-- 仪表盘统计区 -->
@@ -86,18 +94,51 @@
                 </div>
             </section>
 
+            <!-- 实时流量趋势图 & 活跃连接 -->
+            <section class="dashboard-lower-grid">
+                <div class="card chart-card">
+                    <h3 class="card-title">
+                        <span data-i18n="card_traffic_chart">Traffic History</span>
+                        <span class="chart-legend">
+                            <span><i class="legend-dot tx"></i><span data-i18n="stat.rate_tx">Up Rate</span></span>
+                            <span><i class="legend-dot rx"></i><span data-i18n="stat.rate_rx">Down Rate</span></span>
+                        </span>
+                    </h3>
+                    <div class="traffic-chart-wrap">
+                        <canvas id="traffic-chart"></canvas>
+                    </div>
+                </div>
+                <div class="card">
+                    <h3 class="card-title">
+                        <span data-i18n="card_active_conns">Active Connections</span>
+                        <button id="refresh-conns-btn" class="btn btn-xs" data-i18n="btn_refresh">Refresh</button>
+                    </h3>
+                    <div id="conn-list" class="conn-list text-muted">-</div>
+                </div>
+            </section>
+
             <!-- 实时日志终端 -->
             <section class="terminal-section">
                 <div class="terminal-header">
                     <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
                     <span class="term-title" data-i18n="title_logs">Live Console</span>
                     <div class="flex-spacer"></div>
-                    <select id="log-level-select" class="form-control term-log-level">
+                    <input type="text" id="log-search-input" class="form-control term-search" data-i18n-placeholder="ph_log_search" placeholder="Filter logs…">
+                    <select id="log-filter-level" class="form-control term-log-level" title="Filter level">
+                        <option value="all">ALL</option>
+                        <option value="debug">DEBUG</option>
+                        <option value="info">INFO</option>
+                        <option value="warn">WARN</option>
+                        <option value="error">ERROR</option>
+                    </select>
+                    <select id="log-level-select" class="form-control term-log-level" title="Engine log level">
                         <option value="debug">DEBUG</option>
                         <option value="info" selected>INFO</option>
                         <option value="warn">WARN</option>
                         <option value="error">ERROR</option>
                     </select>
+                    <button id="toggle-log-pause-btn" class="btn btn-sm" data-i18n="btn_pause">Pause</button>
+                    <button id="download-log-btn" class="btn btn-sm" data-i18n="btn_download">Download</button>
                     <button id="clear-log-btn" class="btn danger btn-sm" data-i18n="btn_clear_log">Clear</button>
                 </div>
                 <div id="logs" class="terminal-body">Logs loading…</div>
@@ -109,7 +150,8 @@
             <div class="panel-header">
                 <h2 data-i18n="title_node_list">Node List</h2>
                 <div class="actions">
-                    <input type="text" id="node-filter" class="form-control" data-i18n-placeholder="ph_node_filter" placeholder="Search nodes…">
+                    <input type="text" id="node-filter" class="form-control" data-i18n-placeholder="ph_node_filter" placeholder="Search nodes…" style="width: 190px;">
+                    <button id="ping-all-btn" class="btn" data-i18n="btn_ping_all">Ping All</button>
                     <input type="file" id="import-file-input" accept=".json" class="file-input-hidden">
                     <button id="import-btn" class="btn" data-i18n="btn_import">Import</button>
                     <button id="export-btn" class="btn" data-i18n="btn_export">Export</button>
@@ -121,7 +163,96 @@
             </div>
         </div>
 
-        <!-- ==================== 面板 3：全局设置 ==================== -->
+        <!-- ==================== 面板 3：TProxy 与诊断 ==================== -->
+        <div id="tproxy-panel" class="panel-section">
+            <div class="panel-header">
+                <h2 data-i18n="title_tproxy_diag">TProxy & Diagnostics</h2>
+                <div class="actions">
+                    <button id="refresh-diag-btn" class="btn" data-i18n="btn_refresh">Refresh</button>
+                    <button id="update-rules-btn" class="btn accent" data-i18n="btn_update_rules">Update Geo Rules</button>
+                </div>
+            </div>
+
+            <div class="tproxy-grid">
+                <div class="card">
+                    <h3 class="card-title" data-i18n="card_tproxy_status">TProxy Status</h3>
+                    <div id="tproxy-status-chips" class="status-chips" style="margin-bottom: 12px;"></div>
+                    <div class="stat-row"><span data-i18n="stat_os">Platform</span><strong id="tp-os">-</strong></div>
+                    <div class="stat-row"><span data-i18n="stat_listen">Listen Addr</span><strong id="tp-addr">-</strong></div>
+                    <div class="stat-row"><span data-i18n="stat_mark_table">SO_MARK / Table</span><strong id="tp-mark-table">-</strong></div>
+                    <div class="stat-row"><span data-i18n="stat_mode">Mode</span><strong id="tp-mode">-</strong></div>
+                    <div class="stat-row"><span data-i18n="stat_last_error">Last Error</span><strong id="tp-err" style="color: var(--danger);">-</strong></div>
+                </div>
+
+                <div class="card">
+                    <h3 class="card-title" data-i18n="card_diagnostics">System Diagnostics</h3>
+                    <div class="stat-row"><span data-i18n="stat_engine_state">Engine State</span><strong id="diag-state">-</strong></div>
+                    <div class="stat-row"><span data-i18n="stat_dropped_events">Dropped Events</span><strong id="diag-dropped">0</strong></div>
+                    <div class="stat-row"><span data-i18n="stat_ipv6_egress">IPv6 Egress</span><strong id="diag-ipv6">-</strong></div>
+                    <div class="stat-row"><span data-i18n="stat_geo_tags">GeoSite / GeoIP Tags</span><strong id="diag-geo-tags">-</strong></div>
+                    <div class="stat-row"><span data-i18n="stat_last_error">Last Error</span><strong id="diag-err" style="color: var(--danger);">-</strong></div>
+                </div>
+            </div>
+
+            <form id="tproxy-form" class="card" style="margin-bottom: 16px;">
+                <h3 class="card-title" data-i18n="card_tproxy_config">TProxy Configuration</h3>
+                <div class="form-grid">
+                    <div class="checkbox-group grid-full">
+                        <label class="checkbox-label">
+                            <input type="checkbox" name="tproxy_enabled" id="tproxy_enabled">
+                            <span data-i18n="label_tproxy_enabled">Enable Linux TProxy Inbound (TCP + UDP, requires root / CAP_NET_ADMIN)</span>
+                        </label>
+                    </div>
+                    <div class="form-group">
+                        <label data-i18n="label_tproxy_addr">TProxy Listen Address</label>
+                        <input type="text" name="tproxy_addr" class="form-control mono" placeholder="127.0.0.1:12345">
+                    </div>
+                    <div class="form-group">
+                        <label data-i18n="label_tproxy_mode">Capture Mode</label>
+                        <select name="tproxy_mode" class="form-control">
+                            <option value="all">all (LAN + Local)</option>
+                            <option value="lan">lan (Gateway / Forwarded)</option>
+                            <option value="local">local (Host Only)</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label data-i18n="label_tproxy_mark">SO_MARK (Anti-loop, 0 = 255)</label>
+                        <input type="number" name="tproxy_mark" class="form-control mono" min="0" value="255">
+                    </div>
+                    <div class="form-group">
+                        <label data-i18n="label_tproxy_table">Policy Routing Table (0 = 100)</label>
+                        <input type="number" name="tproxy_table" class="form-control mono" min="0" value="100">
+                    </div>
+                    <div class="form-group grid-full" style="flex-direction: row; gap: 10px;">
+                        <button type="submit" class="btn accent" data-i18n="btn_save_tproxy">Save TProxy Settings</button>
+                        <button type="button" id="preview-rules-btn" class="btn" data-i18n="btn_preview_rules">Preview Rules</button>
+                    </div>
+                </div>
+            </form>
+
+            <div class="card">
+                <h3 class="card-title">
+                    <span data-i18n="card_tproxy_rules">Rule Templates (nftables / iptables)</span>
+                    <div class="segmented-control" id="rules-engine-switch">
+                        <button type="button" class="seg-btn active" data-engine="nft">nftables</button>
+                        <button type="button" class="seg-btn" data-engine="ipt">iptables</button>
+                    </div>
+                </h3>
+                <p id="tproxy-rules-note" class="text-muted" style="margin: 0 0 8px; font-size: 12.5px;"></p>
+                <div class="code-block-header">
+                    <span data-i18n="label_rules_setup">Setup Script</span>
+                    <button type="button" id="copy-rules-setup-btn" class="btn btn-xs" data-i18n="btn_copy">Copy</button>
+                </div>
+                <pre id="tproxy-rules-setup" class="code-block"></pre>
+                <div class="code-block-header">
+                    <span data-i18n="label_rules_cleanup">Cleanup Script</span>
+                    <button type="button" id="copy-rules-cleanup-btn" class="btn btn-xs" data-i18n="btn_copy">Copy</button>
+                </div>
+                <pre id="tproxy-rules-cleanup" class="code-block"></pre>
+            </div>
+        </div>
+
+        <!-- ==================== 面板 4：全局设置 ==================== -->
         <div id="settings-panel" class="panel-section">
             <h2 class="panel-title-settings" data-i18n="title_global_settings">Global Settings</h2>
             <form id="settings-form" class="card form-grid">
@@ -554,7 +685,10 @@
                             </label>
                             <div class="form-group sub-form-group" data-visibility-key="serverFingerprint" data-initial-hidden="true">
                                 <label data-i18n="label_ssh_fp_content">SSH Fingerprint Content</label>
-                                <input type="text" name="serverFingerprint" class="form-control">
+                                <div class="input-with-action">
+                                    <input type="text" name="serverFingerprint" id="serverFingerprint" class="form-control mono">
+                                    <button type="button" id="fetch-ssh-fp-btn" class="btn btn-sm" data-i18n="btn_fetch_fp">Fetch</button>
+                                </div>
                             </div>
                         </div>
                         <div class="checkbox-group grid-full" data-visibility-key="verifyCertFingerprint">
@@ -565,7 +699,10 @@
                             </label>
                             <div class="form-group sub-form-group" data-visibility-key="serverCertFingerprint" data-initial-hidden="true">
                                 <label data-i18n="label_cert_fp_content">Certificate Fingerprint Content</label>
-                                <input type="text" name="serverCertFingerprint" class="form-control">
+                                <div class="input-with-action">
+                                    <input type="text" name="serverCertFingerprint" id="serverCertFingerprint" class="form-control mono">
+                                    <button type="button" id="fetch-cert-fp-btn" class="btn btn-sm" data-i18n="btn_fetch_fp">Fetch</button>
+                                </div>
                             </div>
                         </div>
                         <div class="checkbox-group grid-full" data-visibility-key="dnsOverride">
