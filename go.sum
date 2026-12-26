@@ -6,8 +6,8 @@ github.com/NNdroid/icmp_custom v0.0.0-20261107061948-c6fc68544ac1 h1:E7Cq+4u2w4P
 github.com/NNdroid/icmp_custom v0.0.0-20261107061948-c6fc68544ac1/go.mod h1:xdgneWkf61J8HvtbvPagW68JMm/hXgutL9MSLAFIduk=
 github.com/NNdroid/udp_custom v0.0.0-20261118234033-1a2fd5e331ba h1:zWLnaoeAp99/wswVhOoTGv664pv5VLC/LAa6STxbvrU=
 github.com/NNdroid/udp_custom v0.0.0-20261118234033-1a2fd5e331ba/go.mod h1:m8JbhI9j0R/SN20qkR+PzRRX9N37tGnHj+zCdwWYAas=
-github.com/NNdroid/xhttptunnel v1.0.20260613-0.20261225235129-6c3ce5f247b9 h1:t5cTKbKVy9iFVYUTamUpgxXk5wpIlzrPEu1A2nxvX4E=
-github.com/NNdroid/xhttptunnel v1.0.20260613-0.20261225235129-6c3ce5f247b9/go.mod h1:/1nJ/9jcKu+hYOXmDE1pEQU30CSmY6X9UNLqFUT04MM=
+github.com/NNdroid/xhttptunnel v1.0.20260613-0.20261226032510-e8b4d5d67473 h1:yotnlUvOjCCz7rc5T7nKO8b9xuUVoneMCWVbr36s1vQ=
+github.com/NNdroid/xhttptunnel v1.0.20260613-0.20261226032510-e8b4d5d67473/go.mod h1:/1nJ/9jcKu+hYOXmDE1pEQU30CSmY6X9UNLqFUT04MM=
 github.com/andybalholm/brotli v1.3.0 h1:IdkhjSe/+34U+fP7FSR2Q6Poj1hnHUa2GoWmzXJd6qY=
 github.com/andybalholm/brotli v1.3.0/go.mod h1:rzTDkvFWvIrjDXZHkuS16NPggd91W3kUSvPlQ1pLaKY=
 github.com/bytedance/gopkg v0.1.4 h1:oZnQwnX82KAIWb7033bEwtxvTqXcYMxDBaQxo5JJHWM=

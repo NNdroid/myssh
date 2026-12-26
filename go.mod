@@ -7,7 +7,7 @@ require (
 	github.com/NNdroid/h2tunnel v1.0.20260425-0.20261218114708-939b18ee44a1
 	github.com/NNdroid/icmp_custom v0.0.0-20261107061948-c6fc68544ac1
 	github.com/NNdroid/udp_custom v0.0.0-20261118234033-1a2fd5e331ba
-	github.com/NNdroid/xhttptunnel v1.0.20260613-0.20261225235129-6c3ce5f247b9
+	github.com/NNdroid/xhttptunnel v1.0.20260613-0.20261226032510-e8b4d5d67473
 	github.com/cloudflare/ahocorasick v0.0.0-20240916140611-054963ec9396
 	github.com/gin-gonic/gin v1.12.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
