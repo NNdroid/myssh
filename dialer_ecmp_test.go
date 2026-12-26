@@ -220,10 +220,21 @@ func TestDialTCPRacePicksFastestAndClosesLosers(t *testing.T) {
 	}()
 
 	var calls atomic.Int32
+	allEntered := make(chan struct{})
+	var closeOnce sync.Once
 	base := &net.Dialer{
 		Timeout: 2 * time.Second,
 		Control: func(network, address string, c syscall.RawConn) error {
 			n := calls.Add(1)
+			if n == 4 {
+				closeOnce.Do(func() { close(allEntered) })
+			}
+			// Wait until every attempt has entered Control so the winner
+			// cannot cancel a slow-to-schedule goroutine before it starts.
+			select {
+			case <-allEntered:
+			case <-time.After(time.Second):
+			}
 			if n != 3 {
 				// Delay attempts 1, 2, 4 slightly so attempt 3 wins first.
 				time.Sleep(80 * time.Millisecond)
@@ -467,11 +478,20 @@ func TestDialTCPRaceClampsCountToMax(t *testing.T) {
 	}()
 
 	var calls atomic.Int32
+	allEntered := make(chan struct{})
+	var closeOnce sync.Once
 	base := &net.Dialer{
 		Timeout: 2 * time.Second,
 		Control: func(network, address string, c syscall.RawConn) error {
-			calls.Add(1)
-			time.Sleep(40 * time.Millisecond)
+			if calls.Add(1) == ecmpRaceMaxCount {
+				closeOnce.Do(func() { close(allEntered) })
+			}
+			// Wait until the clamped set of attempts has started so a fast
+			// winner cannot cancel an unscheduled goroutine on slow CI CPUs.
+			select {
+			case <-allEntered:
+			case <-time.After(time.Second):
+			}
 			return nil
 		},
 	}
