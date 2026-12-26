@@ -142,6 +142,29 @@ func startSshTProxy(configJson string) int {
 	socksServer = srv
 	mu.Unlock()
 
+	if cfg.TproxyEnabled {
+		ncfg, err := normalizeTProxyConfig(cfg)
+		if err != nil {
+			stopEngine()
+			emitError(-4, err.Error())
+			emitState(StateError, err.Error())
+			return -4
+		}
+		globalTProxyMark.Store(int64(ncfg.Mark))
+		tp, err := startTProxyServer(ctx, cfg)
+		if err != nil {
+			stopEngine()
+			emitError(-4, err.Error())
+			emitState(StateError, err.Error())
+			return -4
+		}
+		tproxyStateMu.Lock()
+		activeTProxyServer = tp
+		tproxyStateMu.Unlock()
+	} else {
+		globalTProxyMark.Store(0)
+	}
+
 	baseHandler := &SshProxyHandler{
 		ctx:          ctx,
 		cfg:          cfg,
@@ -358,6 +381,14 @@ func shutdownFailedEngine(generation uint64, cancel context.CancelFunc, lds *Loc
 	if srv != nil {
 		stopSocksServer(srv)
 	}
+	tproxyStateMu.Lock()
+	tp := activeTProxyServer
+	activeTProxyServer = nil
+	tproxyStateMu.Unlock()
+	if tp != nil {
+		tp.stop()
+	}
+	globalTProxyMark.Store(0)
 }
 
 // waitForSSHSession keeps the dial context (and therefore the non-shared tunnel
@@ -503,6 +534,14 @@ func stopEngine() {
 	if srv != nil {
 		stopSocksServer(srv)
 	}
+	tproxyStateMu.Lock()
+	tp := activeTProxyServer
+	activeTProxyServer = nil
+	tproxyStateMu.Unlock()
+	if tp != nil {
+		tp.stop()
+	}
+	globalTProxyMark.Store(0)
 	closeQuicConnCache()
 	if client != nil {
 		client.Close()

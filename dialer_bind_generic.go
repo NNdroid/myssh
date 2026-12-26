@@ -49,6 +49,9 @@ func bindDevice(dialer *net.Dialer, ifaceName string) {
 	}
 }
 
+// wrapLinuxSocketMark is a no-op outside desktop Linux.
+func wrapLinuxSocketMark(dialer *net.Dialer, _ int) *net.Dialer { return dialer }
+
 // wrapAndroidProtect is a no-op outside Android.
 func wrapAndroidProtect(dialer *net.Dialer) *net.Dialer {
 	zlog.Debugf("[Protect] STUB: Compiled for %s platform, Socket protection is disabled.", runtime.GOOS)

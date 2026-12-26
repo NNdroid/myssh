@@ -68,7 +68,7 @@ func newProtectedResolver(cfg ProxyConfig, timeout time.Duration) *net.Resolver 
 	if cfg.BindInterface != "" {
 		bindDevice(base, cfg.BindInterface)
 	}
-	base = wrapSocketMarkForInterface(wrapAndroidProtect(base), cfg.BindInterface)
+	base = wrapLinuxSocketMark(wrapSocketMarkForInterface(wrapAndroidProtect(base), cfg.BindInterface), effectiveTProxyMark(cfg))
 	return &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -92,7 +92,7 @@ func newProtectedDialer(cfg ProxyConfig, timeout time.Duration) *net.Dialer {
 	}
 	// protect is applied before mark; both execute in Control after fd creation
 	// and before connect. Android's protector binds the fd to the selected Network.
-	return wrapSocketMarkForInterface(wrapAndroidProtect(dialer), cfg.BindInterface)
+	return wrapLinuxSocketMark(wrapSocketMarkForInterface(wrapAndroidProtect(dialer), cfg.BindInterface), effectiveTProxyMark(cfg))
 }
 
 func dialProtected(ctx context.Context, cfg ProxyConfig, network, address string, timeout time.Duration) (net.Conn, error) {

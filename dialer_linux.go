@@ -28,6 +28,35 @@ func bindDevice(dialer *net.Dialer, ifaceName string) {
 	zlog.Infof("%s [Tunnel] 🔒 Underlying Socket configured to bind to specified interface: %s", TAG, ifaceName)
 }
 
+// wrapLinuxSocketMark applies SO_MARK to outbound sockets on desktop Linux so
+// TProxy nftables/iptables rules can bypass myssh's own traffic and prevent loops.
+func wrapLinuxSocketMark(dialer *net.Dialer, mark int) *net.Dialer {
+	if mark <= 0 {
+		return dialer
+	}
+	if dialer == nil {
+		dialer = &net.Dialer{}
+	}
+	cloned := *dialer
+	orig := cloned.Control
+	cloned.Control = func(network, address string, c syscall.RawConn) error {
+		var operr error
+		if err := c.Control(func(fd uintptr) {
+			operr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, mark)
+		}); err != nil {
+			return err
+		}
+		if operr != nil {
+			return operr
+		}
+		if orig != nil {
+			return orig(network, address, c)
+		}
+		return nil
+	}
+	return &cloned
+}
+
 // wrapAndroidProtect is a no-op on Linux.
 func wrapAndroidProtect(dialer *net.Dialer) *net.Dialer {
 	zlog.Debugf("[Protect] STUB: Compiled for Linux platform, Socket protection is disabled.")

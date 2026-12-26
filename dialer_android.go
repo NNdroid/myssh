@@ -173,6 +173,9 @@ func bindDevice(dialer *net.Dialer, ifaceName string) {
 	}
 }
 
+// wrapLinuxSocketMark is a no-op on Android (Android uses androidMarkControl).
+func wrapLinuxSocketMark(dialer *net.Dialer, _ int) *net.Dialer { return dialer }
+
 // icmpProtectFD 返回 ICMP 载体 socket 的 VpnService 豁免回调：
 // 每个 ICMP socket 创建后、首包发出前调用，否则 Echo 流量会被自己的
 // VPN 捕获形成回环。

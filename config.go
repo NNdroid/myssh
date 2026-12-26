@@ -3,7 +3,9 @@ package myssh
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
+	"strings"
 )
 
 func validatePerformanceConfig(cfg ProxyConfig) error {
@@ -18,6 +20,22 @@ func validatePerformanceConfig(cfg ProxyConfig) error {
 	}
 	if cfg.EcmpRaceCount < 0 || cfg.EcmpRaceCount > ecmpRaceMaxCount {
 		return fmt.Errorf("ecmp_race_count must be between 0 and %d", ecmpRaceMaxCount)
+	}
+	if cfg.TproxyMark < 0 {
+		return fmt.Errorf("tproxy_mark must be non-negative")
+	}
+	if cfg.TproxyTable < 0 {
+		return fmt.Errorf("tproxy_table must be non-negative")
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.TproxyMode)) {
+	case "", "all", "lan", "local":
+	default:
+		return fmt.Errorf("tproxy_mode must be one of: all, lan, local (got %q)", cfg.TproxyMode)
+	}
+	if strings.TrimSpace(cfg.TproxyAddr) != "" {
+		if _, _, err := net.SplitHostPort(strings.TrimSpace(cfg.TproxyAddr)); err != nil {
+			return fmt.Errorf("tproxy_addr must be host:port (got %q): %w", cfg.TproxyAddr, err)
+		}
 	}
 	return nil
 }
@@ -76,6 +94,11 @@ type ProxyConfig struct {
 	UdpgwVersion                 string `json:"udpgw_version"`                   // UDPGW 方言："badvpn"；其它/空 = tun2socks 默认帧
 	BindInterface                string `json:"bind_interface"`                  // 出站绑定网卡；空 = 不绑定
 	EcmpRaceCount                int    `json:"ecmp_race_count"`                 // 主隧道 TCP 建连时并发竞速的不同源端口数：0/1=关闭，2-16=启用
+	TproxyEnabled                bool   `json:"tproxy_enabled"`                  // 是否启用 Linux TProxy 透明代理入站（仅桌面 Linux）
+	TproxyAddr                   string `json:"tproxy_addr"`                     // TProxy TCP/UDP 监听地址；空 = 127.0.0.1:12345
+	TproxyMark                   int    `json:"tproxy_mark"`                     // 出站 SO_MARK 防回环标记；0 = 255
+	TproxyTable                  int    `json:"tproxy_table"`                    // 规则模板用的策略路由表 ID；0 = 100
+	TproxyMode                   string `json:"tproxy_mode"`                     // 规则模板模式：all(默认)/lan/local
 
 	// DNS Custom（SSH-over-DNS）隧道 config
 	DnsTunnelDomain    string   `json:"dns_tunnel_domain"`     // 隧道根域名，如 "tunnel.example.com"

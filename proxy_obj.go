@@ -311,3 +311,13 @@ func (p *SshTProxy) GetTLSCertFingerprint(target string, serverName string, bind
 func (p *SshTProxy) GetSSHFingerprint(sshAddr string, bindInterface string) (string, error) {
 	return GetSSHFingerprint(sshAddr, bindInterface)
 }
+
+// GetTProxyStatusJSON returns Linux TProxy support, runtime state, and host diagnostics as JSON.
+func (p *SshTProxy) GetTProxyStatusJSON() string {
+	return GetTProxyStatusJSON()
+}
+
+// BuildTProxyRulesJSON returns nftables and iptables rule templates for the given ProxyConfig JSON.
+func (p *SshTProxy) BuildTProxyRulesJSON(configJson string) string {
+	return BuildTProxyRulesJSON(configJson)
+}
