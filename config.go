@@ -16,6 +16,9 @@ func validatePerformanceConfig(cfg ProxyConfig) error {
 	if cfg.UdpIdleTimeoutSec < 0 || cfg.UdpIdleTimeoutSec > 86400 {
 		return fmt.Errorf("udp_idle_timeout_sec must be between 0 and 86400")
 	}
+	if cfg.EcmpRaceCount < 0 || cfg.EcmpRaceCount > ecmpRaceMaxCount {
+		return fmt.Errorf("ecmp_race_count must be between 0 and %d", ecmpRaceMaxCount)
+	}
 	return nil
 }
 
@@ -72,6 +75,7 @@ type ProxyConfig struct {
 	DnsAddr                      string `json:"dns_addr"`                        // 远端 DNS 地址
 	UdpgwVersion                 string `json:"udpgw_version"`                   // UDPGW 方言："badvpn"；其它/空 = tun2socks 默认帧
 	BindInterface                string `json:"bind_interface"`                  // 出站绑定网卡；空 = 不绑定
+	EcmpRaceCount                int    `json:"ecmp_race_count"`                 // 主隧道 TCP 建连时并发竞速的不同源端口数：0/1=关闭，2-16=启用
 
 	// DNS Custom（SSH-over-DNS）隧道 config
 	DnsTunnelDomain    string   `json:"dns_tunnel_domain"`     // 隧道根域名，如 "tunnel.example.com"

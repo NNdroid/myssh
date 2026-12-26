@@ -29,6 +29,7 @@
 | `udpgw_addr` | string | UDPGW 上游地址（DNS/UDP 转发） | 可空 |
 | `udpgw_version` | string | UDPGW 实现方言 | `badvpn`（badvpn-udpgw 帧）；其它/空=tun2socks 默认帧 |
 | `bind_interface` | string | 出站绑定网卡 | 空=不绑定 |
+| `ecmp_race_count` | int | 主隧道 TCP 建连时并发竞速的不同临时源端口数（ECMP 选路；仅作用于 `raw`/`http`/`websocket`/`h2`/`grpc`/`xhttp` 主隧道 TCP，不影响直连出站、DNS、UDP/QUIC） | `0`/`1`=关闭；`2`–`16`=启用；其它值拒绝启动 |
 
 ---
 
@@ -237,6 +238,7 @@
 - `xhttp_stream_mode` 非法值
 - `kcp_mtu` 非法（`SetMtu` 返回 false）
 - `udp_custom_max_pkt < 0`（`udp_custom_mtu_probe` 非 auto/on/off 时亦报错）
+- `ecmp_race_count < 0` 或 `> 16`
 - TLS 且 `verify_certificate_finger_print=true` 但 `server_certificate_finger_print` 为空（含 xhttp 的 fail-closed 预检）
 
 **仅告警（Warn，不阻断）：**

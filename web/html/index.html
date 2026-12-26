@@ -538,6 +538,10 @@
 							<label data-i18n="label_udp_idle_timeout">UDP idle timeout (seconds, 0 = 60)</label>
 							<input type="number" name="udpIdleTimeoutSec" class="form-control" value="0" min="0" max="86400">
 						</div>
+						<div class="form-group" data-visibility-key="ecmpRaceCount">
+							<label data-i18n="label_ecmp_race_count">ECMP TCP race ports (0 = off, 2-16)</label>
+							<input type="number" name="ecmpRaceCount" class="form-control" value="0" min="0" max="16">
+						</div>
                         <div class="form-group grid-full">
                             <label data-i18n="label_bind_interface">Bind Interface</label>
                             <input type="text" name="bindInterface" class="form-control">

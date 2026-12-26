@@ -367,6 +367,10 @@ func StartWebServer(bind string, port int, logPath string, workDir string, webUs
 				c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid node data: " + err.Error()})
 				return
 			}
+			if profile.EcmpRaceCount < 0 || profile.EcmpRaceCount > 16 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "ecmpRaceCount must be between 0 and 16"})
+				return
+			}
 			id, err := AddProfile(profile)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to add node: " + err.Error()})
@@ -386,6 +390,10 @@ func StartWebServer(bind string, port int, logPath string, workDir string, webUs
 			// GetProfile 报错，随后的 UpdateProfile 同样会失败，无需分支处理。
 			if existing, err := GetProfile(id); err == nil {
 				mergeRedactedCredentials(&profile, existing)
+			}
+			if profile.EcmpRaceCount < 0 || profile.EcmpRaceCount > 16 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "ecmpRaceCount must be between 0 and 16"})
+				return
 			}
 			if err := UpdateProfile(id, profile); err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update node: " + err.Error()})
@@ -435,6 +443,9 @@ func StartWebServer(bind string, port int, logPath string, workDir string, webUs
 
 			var importedCount int
 			for _, p := range profiles {
+				if p.EcmpRaceCount < 0 || p.EcmpRaceCount > 16 {
+					continue
+				}
 				if _, err := AddProfile(p); err == nil {
 					importedCount++
 				}

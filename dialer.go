@@ -199,6 +199,10 @@ func dialSocket(ctx context.Context, cfg ProxyConfig, network, address string) (
 }
 
 func dialSocketWithTimeout(ctx context.Context, cfg ProxyConfig, network, address string, timeout time.Duration) (net.Conn, string, error) {
+	return dialSocketInternal(ctx, cfg, network, address, timeout, false)
+}
+
+func dialSocketInternal(ctx context.Context, cfg ProxyConfig, network, address string, timeout time.Duration, allowECMPRace bool) (net.Conn, string, error) {
 	generation := engineGenerationFromContext(ctx)
 	zlog.Debugf("%s [Socket-Lifecycle] event=socket_create engine_generation=%d network=%s remote_address=%s socket_create_timestamp=%s", TAG, generation, network, address, time.Now().UTC().Format(time.RFC3339Nano))
 
@@ -255,8 +259,14 @@ func dialSocketWithTimeout(ctx context.Context, cfg ProxyConfig, network, addres
 		return conn, address, nil
 	}
 
-	zlog.Debugf("%s [Dialer] 📞 Executing DialContext...", TAG)
-	conn, err := dialer.DialContext(ctx, network, address)
+	var conn net.Conn
+	if allowECMPRace && shouldRaceTunnelTCP(cfg, network) {
+		zlog.Debugf("%s [Dialer] 📞 Executing ECMP source-port race DialContext (count=%d)...", TAG, cfg.EcmpRaceCount)
+		conn, err = dialTCPRace(ctx, dialer, network, address, cfg.EcmpRaceCount)
+	} else {
+		zlog.Debugf("%s [Dialer] 📞 Executing DialContext...", TAG)
+		conn, err = dialer.DialContext(ctx, network, address)
+	}
 	if err != nil {
 		zlog.Errorf("%s [Socket] ❌ Underlying %s connection failed: %v", TAG, strings.ToUpper(network), err)
 		return nil, "", err
@@ -290,9 +300,19 @@ func listenPacketUDP(ctx context.Context, dialer *net.Dialer, network string) (n
 	return conn, nil
 }
 
-// dialTCP is a wrapper for creating a TCP socket.
+// dialTunnelTCP creates a primary tunnel TCP socket. Unlike NewOutboundDialer /
+// dialProtected, this entry point may run ECMP source-port racing when enabled.
+func dialTunnelTCP(ctx context.Context, cfg ProxyConfig, network, target string, timeout time.Duration) (net.Conn, error) {
+	conn, _, err := dialSocketInternal(ctx, cfg, network, target, timeout, true)
+	if err != nil {
+		return nil, err
+	}
+	return wrapSocketDiagnostics(conn, "raw", engineGenerationFromContext(ctx)), nil
+}
+
+// dialTCP is a wrapper for creating a primary tunnel TCP socket.
 func dialTCP(ctx context.Context, cfg ProxyConfig, target string) (net.Conn, error) {
-	tcpConn, _, err := dialSocket(ctx, cfg, "tcp", target)
+	tcpConn, _, err := dialSocketInternal(ctx, cfg, "tcp", target, 10*time.Second, true)
 	if err != nil {
 		return nil, err
 	}
